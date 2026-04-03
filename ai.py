@@ -13,6 +13,7 @@ from core.interface import CommandInterface, _command_registry
 logger = logging.getLogger(__name__)
 
 _CONTEXT_DIR = Path(__file__).parent / "context"
+_AI_MODEL = "claude-sonnet-4-20250514"
 
 _AI_EXCLUDED_COMMANDS = {
     "quit", "exit", "help", "ports", "midi",
@@ -23,7 +24,10 @@ _AI_EXCLUDED_COMMANDS = {
 def _load_context_file(name: str) -> str:
     """Load a context markdown file, returning empty string if missing."""
     path = _CONTEXT_DIR / name
-    return path.read_text().strip() if path.exists() else ""
+    if not path.exists():
+        logger.warning("AI context file not found: %s", path)
+        return ""
+    return path.read_text().strip()
 
 
 class UIContext(BaseModel):
@@ -142,7 +146,7 @@ class ChatInterface:
 
         for round_num in range(10):
             response = client.messages.create(
-                model="claude-sonnet-4-20250514",
+                model=_AI_MODEL,
                 max_tokens=1024,
                 system=system,
                 tools=self._tools,
