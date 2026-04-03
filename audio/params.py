@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import math
-from dataclasses import dataclass, field
-from typing import Union
+from dataclasses import dataclass
 
-ParamValue = Union[float, str]
+ParamValue = float | str
 
 
 @dataclass
@@ -40,8 +38,8 @@ class Param:
             return v
         try:
             v = float(raw)
-        except ValueError:
-            raise ValueError(f"expected a number, got '{raw}'")
+        except ValueError as exc:
+            raise ValueError(f"expected a number, got '{raw}'") from exc
         if self.min is not None and v < self.min:
             raise ValueError(f"minimum is {self.min}")
         if self.max is not None and v > self.max:

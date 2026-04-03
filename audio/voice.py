@@ -22,23 +22,23 @@ class Voice:
     SYNTH_NAME: str = ""      # short name used in @ commands, e.g. "sine", "subtr"
 
     # Subclasses override this with their parameter schema
-    PARAMS: dict[str, "Param"] = {}
+    PARAMS: dict[str, Param] = {}
 
     def __init__(self, note: int, velocity: int,
-                 patch: dict[str, "ParamValue"] | None = None) -> None:
+                 patch: dict[str, ParamValue] | None = None) -> None:
         self.note = note
         self.velocity = velocity
         self.amplitude = velocity / 127.0
         self.active = True
         self._released = False
         # Merge defaults with provided patch
-        self._patch: dict[str, "ParamValue"] = {
+        self._patch: dict[str, ParamValue] = {
             k: p.default for k, p in self.PARAMS.items()
         }
         if patch:
             self._patch.update(patch)
 
-    def p(self, name: str) -> "ParamValue":
+    def p(self, name: str) -> ParamValue:
         """Get current patch value for a parameter."""
         return self._patch.get(name, self.PARAMS[name].default)
 

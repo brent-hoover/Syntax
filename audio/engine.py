@@ -99,13 +99,15 @@ class AudioEngine:
                 # Note-on: spawn a new voice if a factory is registered
                 factory = factories.get(event.track_name)
                 if factory is not None:
-                    if len(self._voices) < MAX_VOICES:
-                        self._voices.append(
-                            factory(event.note, event.velocity, event.patch)
-                        )
-                    else:
-                        logger.warning("Voice pool full (%d), dropping note %d",
-                                       MAX_VOICES, event.note)
+                    if len(self._voices) >= MAX_VOICES:
+                        # Steal the oldest voice to make room
+                        self._voices[0].release()
+                        self._voices.pop(0)
+                        logger.debug("Voice pool full — stole oldest voice for note %d",
+                                     event.note)
+                    self._voices.append(
+                        factory(event.note, event.velocity, event.patch)
+                    )
 
         # Mix active voices into output buffer
         outdata.fill(0.0)

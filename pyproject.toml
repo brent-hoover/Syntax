@@ -12,6 +12,7 @@ dependencies = [
     "pywebview>=5.0",
     "sounddevice>=0.5.5",
     "numpy>=2.4.4",
+    "soundfile>=0.13.1",
 ]
 
 [dependency-groups]

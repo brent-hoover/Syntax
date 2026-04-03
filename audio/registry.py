@@ -30,11 +30,13 @@ def get_voice(name: str) -> type[Voice] | None:
 
 
 def _register_builtins() -> None:
+    from audio.synths.sampler import SamplerVoice
     from audio.synths.sine import SineVoice
     from audio.synths.subtr import SubtractiveVoice
 
     register_voice("sine", SineVoice)
     register_voice("subtr", SubtractiveVoice)
+    register_voice("sampler", SamplerVoice)
 
 
 _register_builtins()

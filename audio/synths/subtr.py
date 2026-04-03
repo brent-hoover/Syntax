@@ -121,7 +121,10 @@ class SubtractiveVoice(Voice):
         elif stage == "sustain":
             self._f_env_level = self._f_sustain
         elif stage == "release":
+            # Snap to zero; amp envelope drives voice deactivation
             self._f_env_level = 0.0
+            self._f_env_count += 1
+            return 0.0
         self._f_env_count += 1
         return self._f_env_level
 
@@ -180,20 +183,6 @@ class SubtractiveVoice(Voice):
         a1 = -2.0 * cos_w0
         a2 = 1.0 - alpha
         return b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0
-
-    def _apply_filter(self, samples: np.ndarray, cutoff: float, resonance: float) -> np.ndarray:
-        """Apply biquad LP filter in-place, returns filtered samples."""
-        b0, b1, b2, a1, a2 = self._biquad_coeffs(cutoff, resonance, self.SAMPLE_RATE)
-        out = np.empty_like(samples)
-        x1, x2, y1, y2 = self._x1, self._x2, self._y1, self._y2
-        for i in range(len(samples)):
-            x0 = float(samples[i])
-            y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
-            out[i] = y0
-            x2, x1 = x1, x0
-            y2, y1 = y1, y0
-        self._x1, self._x2, self._y1, self._y2 = x1, x2, y1, y2
-        return out
 
     # ── Render ────────────────────────────────────────────────────────────
 

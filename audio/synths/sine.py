@@ -14,11 +14,11 @@ class SineVoice(Voice):
     SYNTH_NAME = "sine"
 
     PARAMS = {
-        "attack":  Param(default=0.01, min=0.001, max=10.0,  scale="log", unit="s",  label="Attack"),
-        "decay":   Param(default=0.05, min=0.001, max=10.0,  scale="log", unit="s",  label="Decay"),
-        "sustain": Param(default=0.8,  min=0.0,   max=1.0,   scale="lin",            label="Sustain"),
-        "release": Param(default=0.15, min=0.001, max=10.0,  scale="log", unit="s",  label="Release"),
-        "volume":  Param(default=1.0,  min=0.0,   max=1.0,   scale="lin",            label="Volume"),
+        "attack":  Param(default=0.01, min=0.001, max=10.0, scale="log", unit="s", label="Attack"),
+        "decay":   Param(default=0.05, min=0.001, max=10.0, scale="log", unit="s", label="Decay"),
+        "sustain": Param(default=0.8,  min=0.0,   max=1.0,  scale="lin",           label="Sustain"),
+        "release": Param(default=0.15, min=0.001, max=10.0, scale="log", unit="s", label="Release"),
+        "volume":  Param(default=1.0,  min=0.0,   max=1.0,  scale="lin",           label="Volume"),
     }
 
     def __init__(self, note: int, velocity: int,
