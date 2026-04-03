@@ -240,17 +240,19 @@ async def get_session():
         "patterns": {name: pat.to_dict() for name, pat in chat.seq.patterns.items()},
         "drum_map": dict(DRUM_MAP),
         "macros": project_macros,
+        "tracks": {name: t.to_dict() for name, t in chat.seq.tracks.items()},
     }
 
 
 @app.post("/api/session")
 async def load_session(req: dict):
     """Load a session from uploaded JSON."""
+    from core.tracks import Track
+    from sequencer import Pattern
+
     chat.seq.bpm = req["bpm"]
     chat.seq.steps_per_beat = req.get("steps_per_beat", 4)
     chat.seq.patterns.clear()
-    from sequencer import Pattern
-
     for name, pat_dict in req["patterns"].items():
         chat.seq.patterns[name] = Pattern.from_dict(pat_dict)
     DRUM_MAP.clear()
@@ -261,6 +263,11 @@ async def load_session(req: dict):
             macro = Macro.from_dict(mdata)
             macro.scope = "project"
             chat._macros[name] = macro
+    if "tracks" in req:
+        chat.seq.tracks.clear()
+        for name, tdata in req["tracks"].items():
+            chat.seq.tracks[name] = Track.from_dict(tdata)
+    chat.seq.sync_audio()
     await broadcast(chat.seq.get_state())
     n_pat = len(chat.seq.patterns)
     return {"message": f"Loaded {n_pat} patterns, {chat.seq.bpm} BPM"}
