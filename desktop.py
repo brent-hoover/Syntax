@@ -13,7 +13,10 @@ logger = logging.getLogger(__name__)
 
 
 def start_server():
-    """Run the FastAPI server in a background thread."""
+    """Run the FastAPI server in a background thread.
+    
+    AudioEngine is started inside server.py on_event('startup').
+    """
     logger.info("Starting embedded server on 127.0.0.1:8000")
     uvicorn.run("server:app", host="127.0.0.1", port=8000, log_level="warning")
 

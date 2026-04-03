@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from ai import AIRequest, handle_ai_request
+from audio.engine import AudioEngine
 from sequencer import (
     _GM_DRUM_DEFAULTS,
     DRUM_MAP,
@@ -28,6 +29,8 @@ AUTOSAVE_PATH = Path(__file__).parent / ".autosave.json"
 
 app = FastAPI()
 chat = ChatInterface()
+audio_engine = AudioEngine()
+chat.seq.audio = audio_engine
 
 # Connected WebSocket clients
 clients: set[WebSocket] = set()
@@ -41,6 +44,7 @@ def _autosave():
             "bpm": chat.seq.bpm,
             "steps_per_beat": chat.seq.steps_per_beat,
             "patterns": {name: pat.to_dict() for name, pat in chat.seq.patterns.items()},
+            "tracks": {name: t.to_dict() for name, t in chat.seq.tracks.items()},
             "drum_map": dict(DRUM_MAP),
             "macros": project_macros,
             "history": chat._history,
@@ -74,6 +78,10 @@ def _autoload():
         if "history" in data:
             chat._history = [tuple(h) for h in data["history"]]
             chat._next_id = data.get("next_id", 1)
+        if "tracks" in data:
+            from core.tracks import Track
+            for name, track_dict in data["tracks"].items():
+                chat.seq.tracks[name] = Track.from_dict(track_dict)
         n = len(chat.seq.patterns)
         logger.info("Restored %d patterns from autosave (%s BPM)", n, chat.seq.bpm)
     except Exception:
@@ -84,9 +92,10 @@ _autoload()
 
 
 def _shutdown():
-    """Autosave state, close GUIs, stop MIDI, close port."""
-    logger.info("Shutting down — autosaving and closing MIDI")
+    """Autosave state, stop audio, close MIDI port."""
+    logger.info("Shutting down — autosaving, stopping audio, closing MIDI")
     _autosave()
+    audio_engine.stop()
     chat.seq.close()
 
 
@@ -114,6 +123,9 @@ _loop = None
 async def _capture_loop():
     global _loop
     _loop = asyncio.get_running_loop()
+    audio_engine.start()
+    chat.seq.sync_audio()  # re-register any instruments from autoloaded session
+    logger.info("Audio engine started")
     logger.debug("Event loop captured")
 
 

@@ -1,0 +1,86 @@
+"""Pattern — a named step sequence on a single MIDI channel."""
+
+from collections import defaultdict
+
+from core.constants import DRUM_MAP, _GM_DRUM_DEFAULTS
+
+
+class Pattern:
+    """A fixed-length step sequence on a single MIDI channel."""
+
+    def __init__(self, name: str, steps: int = 16, channel: int = 0) -> None:
+        self.name = name
+        self.steps = steps
+        self.channel = channel
+        # Each step: list of (note, velocity, gate_steps)
+        self.data: dict[int, list[tuple[int, int, int]]] = defaultdict(list)
+        self.muted = False
+        self.muted_notes: set[int] = set()
+        self.swing = 0  # 0-100, applies to whole pattern
+        self.swing_notes: dict[int, int] = {}  # note -> swing%, overrides pattern swing
+        self.cc_auto: dict[int, dict[int, int]] = {}  # {cc_number: {step: value}}
+        self.cc_interp: dict[int, str] = {}  # {cc_number: "linear"|"step"|"exp"}
+        self.track: str | None = None  # track name this pattern is assigned to
+
+    def set_step(self, step: int, note: int, velocity: int = 100, gate: int = 1) -> None:
+        step = step % self.steps
+        self.data[step].append((note, velocity, gate))
+
+    def clear_step(self, step: int) -> None:
+        step = step % self.steps
+        self.data[step] = []
+
+    def clear(self) -> None:
+        self.data.clear()
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "steps": self.steps,
+            "channel": self.channel,
+            "muted": self.muted,
+            "muted_notes": list(self.muted_notes),
+            "swing": self.swing,
+            "swing_notes": {str(k): v for k, v in self.swing_notes.items()},
+            "cc_auto": {
+                str(k): {str(s): v for s, v in kf.items()} for k, kf in self.cc_auto.items()
+            },
+            "cc_interp": {str(k): v for k, v in self.cc_interp.items()},
+            "track": self.track,
+            "data": {str(k): v for k, v in self.data.items()},
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Pattern":
+        pat = cls(d["name"], d["steps"], d["channel"])
+        pat.muted = d.get("muted", False)
+        pat.muted_notes = set(d.get("muted_notes", []))
+        pat.swing = d.get("swing", 0)
+        pat.swing_notes = {int(k): v for k, v in d.get("swing_notes", {}).items()}
+        pat.cc_auto = {
+            int(k): {int(s): v for s, v in kf.items()} for k, kf in d.get("cc_auto", {}).items()
+        }
+        pat.cc_interp = {int(k): v for k, v in d.get("cc_interp", {}).items()}
+        pat.track = d.get("track")
+        for step_str, notes in d["data"].items():
+            pat.data[int(step_str)] = [tuple(n) for n in notes]
+        return pat
+
+    def __repr__(self) -> str:
+        active = sorted(self.data.keys())
+        return f"Pattern('{self.name}', ch={self.channel}, steps={self.steps}, active={active})"
+
+
+def remap_drum_notes(patterns: dict) -> None:
+    """Remap notes in ch9 patterns where GM defaults differ from current DRUM_MAP."""
+    for pat in patterns.values():
+        if pat.channel != 9:
+            continue
+        for name, new_note in DRUM_MAP.items():
+            gm_note = _GM_DRUM_DEFAULTS.get(name)
+            if gm_note is not None and gm_note != new_note:
+                for step in list(pat.data.keys()):
+                    pat.data[step] = [
+                        (new_note, v, g) if n == gm_note else (n, v, g)
+                        for n, v, g in pat.data[step]
+                    ]

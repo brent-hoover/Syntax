@@ -1,0 +1,1449 @@
+"""Command registry, Macro, and CommandInterface."""
+
+import json
+import logging
+import re
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import mido
+
+from core.constants import (
+    CATEGORY_ORDER,
+    DRUM_MAP,
+    OCTAVE_PRESETS,
+    SCALE_INTERVALS,
+    _GM_DRUM_DEFAULTS,
+)
+from core.engine import Sequencer
+from core.helpers import (
+    MACROS_DIR,
+    SETTINGS_FILE,
+    _load_settings,
+    _save_settings,
+    midi_to_note_name,
+    note_name_to_midi,
+    parse_note_list,
+)
+from core.pattern import Pattern, remap_drum_notes
+from core.tracks import Track, VALID_OUTPUTS
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class Macro:
+    name: str
+    commands: list[str]
+    params: list[str]
+    description: str = ""
+    scope: str = "project"
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "commands": self.commands, "params": self.params,
+                "description": self.description, "scope": self.scope}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Macro":
+        return cls(name=d["name"], commands=d["commands"], params=d.get("params", []),
+                   description=d.get("description", ""), scope=d.get("scope", "project"))
+
+
+@dataclass
+class CommandDef:
+    name: str
+    handler: str
+    category: str
+    description: str
+    usage: str = ""
+    aliases: list[str] = field(default_factory=list)
+    hint_args: list[str] = field(default_factory=list)
+    hidden: bool = False
+
+
+_command_registry: list[CommandDef] = []
+
+
+def command(name: str, category: str, description: str, usage: str = "",
+            aliases: list[str] | None = None, hint_args: list[str] | None = None,
+            hidden: bool = False):
+    def decorator(fn):
+        _command_registry.append(CommandDef(
+            name=name, handler=fn.__name__, category=category, description=description,
+            usage=usage, aliases=aliases or [], hint_args=hint_args or [], hidden=hidden,
+        ))
+        return fn
+    return decorator
+
+_COMMAND_DETAILS: dict[str, str] = {
+    "put": "Set notes at steps.\nUsage: put <pattern> <steps> <notes> [velocity] [gate]\nSteps: 0,4,8 | 0-15 | 0-15:2\nNotes: C3 | kick | 60 | C3,E3,G3",
+    "euclid": "Euclidean rhythm.\nUsage: euclid <pattern> <hits> [notes] [vel]",
+    "arp": "Arpeggiator.\nUsage: arp <pattern> <notes> <up|down|updown|random>",
+    "clear": "Clear pattern steps.\nUsage: clear <pattern> [steps] [note]",
+    "swing": "Set swing amount.\nUsage: swing <pattern> <0-100> [note]",
+    "vel": "Change velocity of existing hits.\nUsage: vel <pattern> <steps> <note> <velocity>",
+    "remove": "Remove a note from steps.\nUsage: remove <pattern> <steps> <note>",
+    "replace": "Swap one note for another.\nUsage: replace <pattern> <old_note> <new_note>",
+    "transpose": "Shift notes by semitones.\nUsage: transpose <pattern> [note] <+/-N>",
+    "auto": "CC automation keyframes.\nUsage: auto <pattern> cc<N> <step:val ...>",
+    "mute": "Toggle mute.\nUsage: mute <pattern> [note]",
+    "solo": "Solo pattern or note.\nUsage: solo <pattern> [note]",
+    "volume": "Adjust velocity.\nUsage: volume <pattern> <+/-N or N%>\nAlias: vol",
+    "macro": "Reusable command sequences.\nUsage: macro <def|list|show|delete|global|local|edit> ...",
+    "save": "Save session.\nUsage: save [filename]",
+    "load": "Load session.\nUsage: load <filename>",
+    "history": "Command history.\nUsage: history <view|delete|copy|paste> [args]",
+    "tap": "Play a single note.\nUsage: tap <note> [velocity] [channel]",
+    "octave": "Set note naming convention.\nUsage: octave <element|yamaha|ableton>",
+    "drummap": "Edit drum name mappings.\nUsage: drummap <name> <note> | reset",
+    "new": "Create pattern.\nUsage: new <name> [steps] [channel]",
+}
+
+
+class CommandInterface:
+    """Command dispatcher shared by CLI and web UI."""
+
+    _META_COMMANDS = {"undo", "redo", "history"}
+
+    def __init__(self) -> None:
+        self.seq = Sequencer()
+        self._output: list[str] = []
+        self._commands: dict[str, CommandDef] = {}
+        for cmd_def in _command_registry:
+            self._commands[cmd_def.name] = cmd_def
+            for alias in cmd_def.aliases:
+                self._commands[alias] = cmd_def
+        self._macros: dict[str, Macro] = {}
+        self._load_global_macros()
+        self._history: list[tuple[int, str]] = []
+        self._next_id: int = 1
+        self._undo_stack: list[tuple[int, dict]] = []
+        self._redo_stack: list[tuple[int, dict]] = []
+        self._clipboard: list[str] = []
+        self._max_undo: int = 100
+        self._synth_context: tuple[str, str] | None = None
+        from core.synth_dispatch import SynthDispatcher
+        self._synth_dispatcher = SynthDispatcher(self.seq)
+
+    def _emit(self, text: str) -> None:
+        self._output.append(text)
+
+    def _notify_state(self) -> None:
+        self.seq._notify(self.seq.get_state())
+
+    def _snapshot(self) -> dict:
+        return self.seq.get_state()
+
+    def _restore(self, snapshot: dict) -> None:
+        self.seq.bpm = snapshot["bpm"]
+        self.seq.octave_offset = snapshot.get("octave_offset", 0)
+        self.seq.patterns.clear()
+        for name, pat_dict in snapshot["patterns"].items():
+            self.seq.patterns[name] = Pattern.from_dict(pat_dict)
+        self.seq.tracks.clear()
+        for name, track_dict in snapshot.get("tracks", {}).items():
+            self.seq.tracks[name] = Track.from_dict(track_dict)
+
+    @staticmethod
+    def _extract_params(commands: list[str]) -> list[str]:
+        seen: set[str] = set()
+        params: list[str] = []
+        for cmd in commands:
+            for m in re.finditer(r"\$\{(\w+)\}", cmd):
+                name = m.group(1)
+                if name not in seen:
+                    seen.add(name)
+                    params.append(name)
+        return params
+
+    def _load_global_macros(self) -> None:
+        if not MACROS_DIR.is_dir():
+            return
+        for path in MACROS_DIR.glob("*.json"):
+            try:
+                data = json.loads(path.read_text())
+                macro = Macro.from_dict(data)
+                macro.scope = "global"
+                self._macros[macro.name] = macro
+            except Exception:
+                logger.error("Failed to load macro from %s", path, exc_info=True)
+
+    def _save_global_macro(self, macro: Macro) -> None:
+        MACROS_DIR.mkdir(parents=True, exist_ok=True)
+        (MACROS_DIR / f"{macro.name}.json").write_text(json.dumps(macro.to_dict(), indent=2))
+
+    def _delete_global_macro(self, name: str) -> None:
+        path = MACROS_DIR / f"{name}.json"
+        if path.exists():
+            path.unlink()
+
+    def _run_macro(self, macro: Macro, args_str: str) -> None:
+        kwargs: dict[str, str] = {}
+        for token in args_str.split():
+            if "=" in token:
+                key, _, val = token.partition("=")
+                kwargs[key] = val
+        missing = [p for p in macro.params if p not in kwargs]
+        if missing:
+            self._emit(f"  Missing param(s): {', '.join(missing)}")
+            self._emit(f"  Usage: {macro.name} {' '.join(p + '=<val>' for p in macro.params)}")
+            return
+        self._emit(f"  ▶ Running macro '{macro.name}'")
+        for cmd_template in macro.commands:
+            cmd_line = cmd_template
+            for key, val in kwargs.items():
+                cmd_line = cmd_line.replace(f"${{{key}}}", val)
+            self._emit(f"  > {cmd_line}")
+            _, out = self.handle(cmd_line)
+            self._output.extend(out)
+
+    def _note_name(self, midi_num: int) -> str:
+        return midi_to_note_name(midi_num, self.seq.octave_offset)
+
+    def _parse_notes(self, text: str) -> list[int]:
+        return parse_note_list(text, self.seq.octave_offset)
+
+    def parse_steps(self, text: str, max_steps: int) -> list[int]:
+        steps = []
+        for part in text.split(","):
+            part = part.strip()
+            if "-" in part:
+                m = re.match(r"(\d+)-(\d+)(?::(\d+))?", part)
+                if m:
+                    start, end = int(m.group(1)), int(m.group(2))
+                    stride = int(m.group(3)) if m.group(3) else 1
+                    steps.extend(range(start, end + 1, stride))
+            elif part.isdigit():
+                steps.append(int(part))
+        return [s % max_steps for s in steps]
+
+    def euclidean_rhythm(self, hits: int, steps: int) -> list[int]:
+        if hits >= steps:
+            return list(range(steps))
+        pattern = [[1]] * hits + [[0]] * (steps - hits)
+        while True:
+            remainder = [x for x in pattern if x != pattern[0]]
+            if len(remainder) <= 1:
+                break
+            boundary = len(pattern) - len(remainder)
+            pairs = min(boundary, len(remainder))
+            new_pattern = [pattern[k] + pattern[boundary + k] for k in range(pairs)]
+            new_pattern.extend(pattern[pairs:boundary])
+            new_pattern.extend(pattern[boundary + pairs:])
+            pattern = new_pattern
+        flat = [v for group in pattern for v in group]
+        return [i for i, v in enumerate(flat) if v == 1]
+
+    # ── Transport ─────────────────────────────────────────────────────────
+
+    @command("play", "transport", "start playback")
+    def cmd_play(self, args: str) -> None:
+        msg = self.seq.play()
+        if msg:
+            self._emit(msg)
+
+    @command("stop", "transport", "stop playback")
+    def cmd_stop(self, args: str) -> None:
+        msg = self.seq.stop()
+        if msg:
+            self._emit(msg)
+
+    @command("bpm", "transport", "set tempo", usage="bpm <N>", hint_args=["<tempo>"])
+    def cmd_bpm(self, args: str) -> None:
+        self.seq.bpm = float(args)
+        self._emit(f"  BPM → {self.seq.bpm}")
+
+    # ── Patterns ──────────────────────────────────────────────────────────
+
+    @command("new", "patterns", "create pattern",
+             usage="new <n> [steps] [ch]", hint_args=["<n>", "[steps=16]", "[channel=0]"])
+    def cmd_new(self, args: str) -> None:
+        parts = args.split()
+        name = parts[0]
+        steps = int(parts[1]) if len(parts) > 1 else 16
+        ch = int(parts[2]) if len(parts) > 2 else 0
+        self.seq.patterns[name] = Pattern(name, steps, ch)
+        self._emit(f"  ✓ Created pattern '{name}' ({steps} steps, channel {ch})")
+        self.seq._notify({"type": "ui", "select": name})
+
+    @command("list", "patterns", "show all patterns")
+    def cmd_list(self, args: str) -> None:
+        if not self.seq.patterns:
+            self._emit("  No patterns yet. Use: new <n>")
+        for p in self.seq.patterns.values():
+            track_info = f" → {p.track}" if p.track else ""
+            self._emit(f"  {p.name:12s} ch={p.channel}  {p.steps} steps"
+                       f"  {'[MUTED]' if p.muted else '[active]'}{track_info}")
+
+    @command("delete", "patterns", "remove a pattern",
+             usage="delete <n>", hint_args=["<pattern>"])
+    def cmd_delete(self, args: str) -> None:
+        if args in self.seq.patterns:
+            del self.seq.patterns[args]
+            self._emit(f"  ✓ Deleted '{args}'")
+        else:
+            self._emit(f"  Pattern '{args}' not found")
+
+    @command("mute", "patterns", "toggle mute on pattern or note",
+             usage="mute <pattern> [note]", hint_args=["<pattern>", "[note]"])
+    def cmd_mute(self, args: str) -> None:
+        parts = args.split(None, 1)
+        pat_name = parts[0]
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found")
+            return
+        pat = self.seq.patterns[pat_name]
+        if len(parts) == 1:
+            pat.muted = not pat.muted
+            self._emit(f"  ✓ '{pat_name}' {'muted' if pat.muted else 'unmuted'}")
+        else:
+            note = self._parse_notes(parts[1])[0]
+            if note in pat.muted_notes:
+                pat.muted_notes.discard(note)
+                self._emit(f"  ✓ Unmuted {self._note_name(note)} in '{pat_name}'")
+            else:
+                pat.muted_notes.add(note)
+                self._emit(f"  ✓ Muted {self._note_name(note)} in '{pat_name}'")
+
+    @command("unmute", "patterns", "unmute pattern or all",
+             usage="unmute [pattern]", hint_args=["[pattern]"])
+    def cmd_unmute(self, args: str) -> None:
+        if args == "all" or not args:
+            for p in self.seq.patterns.values():
+                p.muted = False
+                p.muted_notes.clear()
+            self._emit("  ✓ All patterns and notes unmuted")
+        elif args in self.seq.patterns:
+            pat = self.seq.patterns[args]
+            pat.muted = False
+            pat.muted_notes.clear()
+            self._emit(f"  ✓ '{args}' fully unmuted")
+        else:
+            self._emit(f"  Pattern '{args}' not found")
+
+    @command("solo", "patterns", "solo pattern or note",
+             usage="solo <pattern> [note]", hint_args=["<pattern>", "[note]"])
+    def cmd_solo(self, args: str) -> None:
+        parts = args.split(None, 1)
+        pat_name = parts[0]
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found")
+            return
+        pat = self.seq.patterns[pat_name]
+        if len(parts) == 1:
+            already = all(p.muted for n, p in self.seq.patterns.items() if n != pat_name) and not pat.muted
+            if already:
+                for p in self.seq.patterns.values():
+                    p.muted = False
+                self._emit("  ✓ Unsolo'd — all patterns unmuted")
+            else:
+                for n, p in self.seq.patterns.items():
+                    p.muted = n != pat_name
+                self._emit(f"  ✓ Solo '{pat_name}'")
+        else:
+            note = self._parse_notes(parts[1])[0]
+            all_notes = {n for step in pat.data.values() for n, _v, _g in step}
+            if pat.muted_notes == all_notes - {note}:
+                pat.muted_notes.clear()
+                self._emit(f"  ✓ Unsolo'd {self._note_name(note)} in '{pat_name}'")
+            else:
+                pat.muted_notes = all_notes - {note}
+                self._emit(f"  ✓ Solo {self._note_name(note)} in '{pat_name}'")
+
+    # ── Editing ───────────────────────────────────────────────────────────
+
+    @command("put", "editing", "set notes at steps",
+             usage="put <pat> <steps> <notes> [vel] [gate]",
+             hint_args=["<pattern>", "<steps>", "<notes>", "[vel=100]", "[gate=1]"])
+    def cmd_put(self, args: str) -> None:
+        parts = args.split(None, 4)
+        if len(parts) < 3:
+            self._emit("Usage: put <pattern> <steps> <notes> [velocity] [gate]")
+            return
+        pat_name, step_str, note_str = parts[0], parts[1], parts[2]
+        vel = int(parts[3]) if len(parts) > 3 else 100
+        gate = int(parts[4]) if len(parts) > 4 else 1
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found. Create it with: new {pat_name}")
+            return
+        pat = self.seq.patterns[pat_name]
+        steps = self.parse_steps(step_str, pat.steps)
+        notes = self._parse_notes(note_str)
+        for s in steps:
+            for n in notes:
+                pat.set_step(s, n, vel, gate)
+        self._emit(f"  ✓ Set {len(steps)} step(s) × {len(notes)} note(s) in '{pat_name}'")
+
+    @command("vel", "editing", "change velocity of existing hits",
+             usage="vel <pat> <steps> <note> <velocity>",
+             hint_args=["<pattern>", "<steps>", "<note>", "<velocity>"])
+    def cmd_vel(self, args: str) -> None:
+        parts = args.split(None, 3)
+        if len(parts) < 4:
+            self._emit("Usage: vel <pattern> <steps> <note> <velocity>")
+            return
+        pat_name, step_str, note_str, vel_str = parts
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found")
+            return
+        pat = self.seq.patterns[pat_name]
+        steps = self.parse_steps(step_str, pat.steps)
+        note = self._parse_notes(note_str)[0]
+        new_vel = int(vel_str)
+        count = 0
+        for s in steps:
+            pat.data[s] = [(n, new_vel if n == note else v, g) for n, v, g in pat.data.get(s, [])]
+            count += sum(1 for n, _v, _g in pat.data[s] if n == note)
+        if count == 0:
+            self._emit(f"  No {note_str} hits found on those steps. Use 'put' first.")
+        else:
+            self._emit(f"  ✓ Set velocity {new_vel} on {count} hit(s)")
+
+    @command("volume", "editing", "adjust pattern velocity",
+             usage="volume <pat> <+/-N or N%>",
+             hint_args=["<pattern>", "<+/-N or N%>"], aliases=["vol"])
+    def cmd_volume(self, args: str) -> None:
+        parts = args.split()
+        if len(parts) < 2:
+            self._emit("Usage: volume <pattern> <+/-N or +/-N%>")
+            return
+        pat_name, val_str = parts[0], parts[1]
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found")
+            return
+        pat = self.seq.patterns[pat_name]
+        is_pct = val_str.endswith("%")
+        factor = 1.0 + float(val_str[:-1]) / 100.0 if is_pct else None
+        delta = None if is_pct else int(val_str)
+        count = 0
+        for step in pat.data:
+            pat.data[step] = [
+                (n, max(1, min(127, round(v * factor) if is_pct else v + delta)), g)
+                for n, v, g in pat.data[step]
+            ]
+            count += len(pat.data[step])
+        self._emit(f"  ✓ Adjusted {count} hit(s) in '{pat_name}' by {val_str}")
+
+    @command("remove", "editing", "remove a note from steps",
+             usage="remove <pat> <steps> <note>",
+             hint_args=["<pattern>", "<steps>", "<note>"])
+    def cmd_remove(self, args: str) -> None:
+        parts = args.split(None, 2)
+        if len(parts) < 3:
+            self._emit("Usage: remove <pattern> <steps> <note>")
+            return
+        pat_name, step_str, note_str = parts
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found")
+            return
+        pat = self.seq.patterns[pat_name]
+        steps = self.parse_steps(step_str, pat.steps)
+        note = self._parse_notes(note_str)[0]
+        count = sum(
+            len([e for e in pat.data.get(s, []) if e[0] == note]) for s in steps
+        )
+        for s in steps:
+            pat.data[s] = [(n, v, g) for n, v, g in pat.data.get(s, []) if n != note]
+        self._emit(f"  ✓ Removed {count} hit(s)")
+
+    @command("clear", "editing", "clear steps or entire pattern",
+             usage="clear <pat> [steps] [note]",
+             hint_args=["<pattern>", "[steps]", "[note]"])
+    def cmd_clear(self, args: str) -> None:
+        parts = args.split()
+        if not parts:
+            self._emit("Usage: clear <pattern> [steps] [note]")
+            return
+        pat_name = parts[0]
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found")
+            return
+        pat = self.seq.patterns[pat_name]
+        if len(parts) >= 3:
+            steps = self.parse_steps(parts[1], pat.steps)
+            note = self._parse_notes(parts[2])[0]
+            count = 0
+            for s in steps:
+                before = len(pat.data.get(s, []))
+                pat.data[s] = [(n, v, g) for n, v, g in pat.data.get(s, []) if n != note]
+                count += before - len(pat.data[s])
+            self._emit(f"  ✓ Cleared {count} {self._note_name(note)} hit(s) from '{pat_name}'")
+        elif len(parts) == 2:
+            steps = self.parse_steps(parts[1], pat.steps)
+            for s in steps:
+                pat.clear_step(s)
+            self._emit(f"  ✓ Cleared steps {steps} in '{pat_name}'")
+        else:
+            pat.clear()
+            self._emit(f"  ✓ Cleared all of '{pat_name}'")
+
+    @command("replace", "editing", "replace one note with another",
+             usage="replace <pat> <old> <new>",
+             hint_args=["<pattern>", "<old_note>", "<new_note>"])
+    def cmd_replace(self, args: str) -> None:
+        parts = args.split()
+        if len(parts) < 3:
+            self._emit("Usage: replace <pattern> <old_note> <new_note>")
+            return
+        pat_name = parts[0]
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found")
+            return
+        old_note = self._parse_notes(parts[1])[0]
+        new_note = self._parse_notes(parts[2])[0]
+        pat = self.seq.patterns[pat_name]
+        count = 0
+        for step in list(pat.data.keys()):
+            new_entries, hits = [], 0
+            for n, v, g in pat.data[step]:
+                if n == old_note:
+                    new_entries.append((new_note, v, g))
+                    hits += 1
+                else:
+                    new_entries.append((n, v, g))
+            pat.data[step] = new_entries
+            count += hits
+        self._emit(f"  ✓ Replaced {count} occurrence(s) in '{pat_name}'")
+
+    @command("transpose", "editing", "shift notes by semitones",
+             usage="transpose <pat> [note] <+/-N>",
+             hint_args=["<pattern>", "[note]", "<+/-N>"], aliases=["tp"])
+    def cmd_transpose(self, args: str) -> None:
+        parts = args.split()
+        if len(parts) < 2:
+            self._emit("Usage: transpose <pattern> [note] <+/-N>")
+            return
+        pat_name = parts[0]
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found")
+            return
+        pat = self.seq.patterns[pat_name]
+        filter_note = self._parse_notes(parts[1])[0] if len(parts) == 3 else None
+        semitones = int(parts[2] if len(parts) == 3 else parts[1])
+        count = 0
+        for step in pat.data:
+            new_entries = []
+            for n, v, g in pat.data[step]:
+                if filter_note is None or n == filter_note:
+                    new_entries.append((max(0, min(127, n + semitones)), v, g))
+                    count += 1
+                else:
+                    new_entries.append((n, v, g))
+            pat.data[step] = new_entries
+        sign = "+" if semitones >= 0 else ""
+        self._emit(f"  ✓ Transposed {count} hit(s) in '{pat_name}' by {sign}{semitones}")
+
+    @command("show", "editing", "visualize pattern",
+             usage="show <pat>", hint_args=["<pattern>"])
+    def cmd_show(self, args: str) -> None:
+        pat_name = args
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found.")
+            return
+        pat = self.seq.patterns[pat_name]
+        self._emit(f"\n  Pattern: {pat.name}  (ch={pat.channel}, {pat.steps} steps)"
+                   f"  {'[MUTED]' if pat.muted else ''}")
+        self._emit(f"  {'─' * (pat.steps * 3 + 4)}")
+        all_notes = {n for step in pat.data.values() for n, _v, _g in step}
+        for note in sorted(all_notes, reverse=True):
+            row = "".join(" ■ " if any(n == note for n, v, g in pat.data.get(s, []))
+                          else " · " for s in range(pat.steps))
+            self._emit(f"  {self._note_name(note).rjust(4)} │{row}│")
+        self._emit(f"  {'':>4} │{''.join(f'{s:3d}' for s in range(pat.steps))}│")
+        if pat.cc_auto:
+            self._emit(f"  {'─' * (pat.steps * 3 + 4)}")
+            for cc_num in sorted(pat.cc_auto):
+                kf = pat.cc_auto[cc_num]
+                mode = pat.cc_interp.get(cc_num, "linear")
+                row = "".join(f"{kf[s]:3d}" if s in kf else " · " for s in range(pat.steps))
+                self._emit(f"  {('CC'+str(cc_num)).rjust(4)} │{row}│ ({mode})")
+
+    # ── Generators ────────────────────────────────────────────────────────
+
+    @command("euclid", "generators", "distribute hits evenly",
+             usage="euclid <pat> <hits> [notes] [vel]",
+             hint_args=["<pattern>", "<hits>", "[notes]", "[vel]"])
+    def cmd_euclid(self, args: str) -> None:
+        parts = args.split()
+        if len(parts) < 2:
+            self._emit("Usage: euclid <pattern> <hits> [notes] [velocity]")
+            return
+        pat_name, hits = parts[0], int(parts[1])
+        note_str = parts[2] if len(parts) > 2 else "C3"
+        vel = int(parts[3]) if len(parts) > 3 else 100
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found.")
+            return
+        pat = self.seq.patterns[pat_name]
+        notes = self._parse_notes(note_str)
+        steps = self.euclidean_rhythm(hits, pat.steps)
+        pat.clear()
+        for s in steps:
+            for n in notes:
+                pat.set_step(s, n, vel)
+        self._emit(f"  ✓ Euclidean({hits},{pat.steps}) → steps {steps}")
+
+    @command("arp", "generators", "arpeggiator",
+             usage="arp <pat> <notes> <style>",
+             hint_args=["<pattern>", "<notes>", "<up|down|updown|random>"])
+    def cmd_arp(self, args: str) -> None:
+        import random as rnd
+        parts = args.split(None, 2)
+        if len(parts) < 3:
+            self._emit("Usage: arp <pattern> <notes> <up|down|updown|random>")
+            return
+        pat_name, note_str, style = parts
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found.")
+            return
+        pat = self.seq.patterns[pat_name]
+        notes = self._parse_notes(note_str)
+        if style == "up":
+            seq = notes
+        elif style == "down":
+            seq = list(reversed(notes))
+        elif style == "updown":
+            seq = notes + list(reversed(notes[1:-1])) if len(notes) > 2 else notes
+        elif style == "random":
+            seq = notes[:]
+            rnd.shuffle(seq)
+        else:
+            self._emit(f"  Unknown style '{style}'. Use: up, down, updown, random")
+            return
+        pat.clear()
+        for s in range(pat.steps):
+            pat.set_step(s, seq[s % len(seq)], 100)
+        self._emit(f"  ✓ Arp '{style}' across {pat.steps} steps")
+
+    @command("swing", "generators", "set swing amount",
+             usage="swing <pat> <0-100> [note]",
+             hint_args=["<pattern>", "<0-100>", "[note]"])
+    def cmd_swing(self, args: str) -> None:
+        parts = args.split()
+        if len(parts) < 2:
+            self._emit("Usage: swing <pattern> <0-100> [note]")
+            return
+        pat_name = parts[0]
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found")
+            return
+        pat = self.seq.patterns[pat_name]
+        try:
+            val = max(0, min(100, int(parts[1])))
+        except ValueError:
+            self._emit("  Swing amount must be 0-100, not a step range")
+            return
+        if len(parts) >= 3:
+            note = self._parse_notes(parts[2])[0]
+            if val == 0:
+                pat.swing_notes.pop(note, None)
+                self._emit(f"  ✓ {self._note_name(note)} in '{pat_name}' → no swing")
+            else:
+                pat.swing_notes[note] = val
+                self._emit(f"  ✓ {self._note_name(note)} in '{pat_name}' swing → {val}%")
+        else:
+            pat.swing = val
+            self._emit(f"  ✓ '{pat_name}' swing → {val}%")
+
+    # ── CC Automation ─────────────────────────────────────────────────────
+
+    @command("auto", "cc automation", "CC automation keyframes",
+             usage="auto <pat> cc<N> <step:val ...>",
+             hint_args=["<pattern>", "cc<N>", "<step:val ...>"])
+    def cmd_auto(self, args: str) -> None:
+        parts = args.split()
+        if len(parts) < 2:
+            self._emit("Usage: auto <pattern> cc<N> <step:val ...> | interp <mode> | clear | list")
+            return
+        pat_name = parts[0]
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found")
+            return
+        pat = self.seq.patterns[pat_name]
+        if parts[1] == "list":
+            if not pat.cc_auto:
+                self._emit(f"  No CC automation on '{pat_name}'")
+                return
+            for cc_num in sorted(pat.cc_auto):
+                mode = pat.cc_interp.get(cc_num, "linear")
+                kf_str = " ".join(f"{s}:{v}" for s, v in sorted(pat.cc_auto[cc_num].items()))
+                self._emit(f"  CC{cc_num} ({mode}): {kf_str}")
+            return
+        cc_match = re.match(r"^cc(\d+)$", parts[1], re.IGNORECASE)
+        if not cc_match:
+            self._emit(f"  Expected cc<N>, got '{parts[1]}'")
+            return
+        cc_num = int(cc_match.group(1))
+        if len(parts) < 3:
+            self._emit("  Expected: step:value pairs, 'interp <mode>', or 'clear'")
+            return
+        if parts[2] == "clear":
+            pat.cc_auto.pop(cc_num, None)
+            pat.cc_interp.pop(cc_num, None)
+            self._emit(f"  ✓ Cleared CC{cc_num} on '{pat_name}'")
+            return
+        if parts[2] == "interp":
+            if len(parts) < 4 or parts[3] not in ("linear", "step", "exp"):
+                self._emit("  Usage: auto <pat> cc<N> interp <linear|step|exp>")
+                return
+            pat.cc_interp[cc_num] = parts[3]
+            self._emit(f"  ✓ CC{cc_num} interpolation → {parts[3]}")
+            return
+        keyframes = {}
+        for token in parts[2:]:
+            m = re.match(r"^(\d+):(\d+)$", token)
+            if not m:
+                self._emit(f"  Invalid keyframe '{token}', expected step:value")
+                return
+            keyframes[int(m.group(1)) % pat.steps] = int(m.group(2))
+        pat.cc_auto.setdefault(cc_num, {}).update(keyframes)
+        pat.cc_interp.setdefault(cc_num, "linear")
+        kf_str = " ".join(f"{s}:{v}" for s, v in sorted(pat.cc_auto[cc_num].items()))
+        self._emit(f"  ✓ CC{cc_num} on '{pat_name}': {kf_str}")
+
+    # ── MIDI ──────────────────────────────────────────────────────────────
+
+    @command("cc", "midi", "send control change",
+             usage="cc <ch> <cc#> <val>", hint_args=["<channel>", "<cc#>", "<value>"])
+    def cmd_cc(self, args: str) -> None:
+        parts = args.split()
+        ch, cc, val = int(parts[0]), int(parts[1]), int(parts[2])
+        self.seq._send(mido.Message("control_change", channel=ch, control=cc, value=val))
+        self._emit(f"  ✓ CC {cc}={val} on ch {ch}")
+
+    @command("pc", "midi", "send program change",
+             usage="pc <ch> <program>", hint_args=["<channel>", "<program>"])
+    def cmd_pc(self, args: str) -> None:
+        parts = args.split()
+        ch, prog = int(parts[0]), int(parts[1])
+        self.seq._send(mido.Message("program_change", channel=ch, program=prog))
+        self._emit(f"  ✓ Program {prog} on ch {ch}")
+
+    @command("panic", "midi", "all notes off")
+    def cmd_panic(self, args: str) -> None:
+        self.seq._all_notes_off()
+        self._emit("  ✓ All notes off")
+
+    @command("ports", "midi", "list available MIDI ports")
+    def cmd_ports(self, args: str) -> None:
+        self._emit("  Output ports:")
+        for p in mido.get_output_names():
+            self._emit(f"    {p}")
+
+    @command("tap", "midi", "play a single note",
+             usage="tap <note> [vel] [ch]", hint_args=["<note>", "[vel=100]", "[ch=0]"])
+    def cmd_tap(self, args: str) -> None:
+        parts = args.split()
+        if not parts:
+            self._emit("Usage: tap <note> [velocity] [channel]")
+            return
+        note = self._parse_notes(parts[0])[0]
+        vel = int(parts[1]) if len(parts) > 1 else 100
+        ch = int(parts[2]) if len(parts) > 2 else 0
+        self.seq._send(mido.Message("note_on", note=note, channel=ch, velocity=vel))
+        threading.Timer(0.3, self.seq._send,
+                        args=(mido.Message("note_off", note=note, channel=ch, velocity=0),)).start()
+        self._emit(f"  ✓ {self._note_name(note)} v{vel} ch{ch}")
+        self.seq._notify({"type": "midi_out", "pattern": "tap", "step": -1,
+                          "notes": [{"note": note, "name": self._note_name(note),
+                                     "vel": vel, "gate": 1, "ch": ch}]})
+
+    @command("octave", "midi", "set note naming convention",
+             usage="octave <element|yamaha|ableton>", hint_args=["<preset>"])
+    def cmd_octave(self, args: str) -> None:
+        if not args:
+            preset = next((k for k, v in OCTAVE_PRESETS.items() if v == self.seq.octave_offset), "custom")
+            self._emit(f"  Current: {preset} (offset {self.seq.octave_offset})")
+            self._emit("  Presets: " + ", ".join(OCTAVE_PRESETS.keys()))
+            return
+        key = args.strip().lower()
+        if key not in OCTAVE_PRESETS:
+            self._emit(f"  Unknown preset '{key}'. Use: {', '.join(OCTAVE_PRESETS.keys())}")
+            return
+        self.seq.octave_offset = OCTAVE_PRESETS[key]
+        settings = _load_settings()
+        settings["octave_offset"] = self.seq.octave_offset
+        _save_settings(settings)
+        self._emit(f"  ✓ Octave naming → {key} (MIDI 60 = {self._note_name(60)})")
+
+    # ── Tracks ────────────────────────────────────────────────────────────
+
+    @command("mktrack", "patterns", "create a track",
+             usage="mktrack <n> [midi|audio|both]", hint_args=["<n>", "[midi|audio|both]"])
+    def cmd_mktrack(self, args: str) -> None:
+        parts = args.split()
+        if not parts:
+            self._emit("Usage: mktrack <n> [midi|audio|both]")
+            return
+        name = parts[0]
+        output = parts[1].lower() if len(parts) > 1 else "midi"
+        if output not in VALID_OUTPUTS:
+            self._emit(f"  output must be one of: {', '.join(VALID_OUTPUTS)}")
+            return
+        self.seq.tracks[name] = Track(name=name, output=output)
+        self._emit(f"  ✓ Track '{name}' created (output={output})")
+
+    @command("tracks", "patterns", "list all tracks")
+    def cmd_tracks(self, args: str) -> None:
+        if not self.seq.tracks:
+            self._emit("  No tracks yet. Use: mktrack <n>")
+            return
+        for t in self.seq.tracks.values():
+            pats = [p.name for p in self.seq.patterns.values() if p.track == t.name]
+            self._emit(f"  {t.name:14s} output={t.output:5s}  "
+                       f"instrument={t.instrument or '—':16s}  "
+                       f"patterns=[{', '.join(pats) or 'none'}]")
+
+    @command("assign", "patterns", "assign a pattern to a track",
+             usage="assign <pattern> <track>", hint_args=["<pattern>", "<track>"])
+    def cmd_assign(self, args: str) -> None:
+        parts = args.split()
+        if len(parts) < 2:
+            self._emit("Usage: assign <pattern> <track>")
+            return
+        pat_name, track_name = parts[0], parts[1]
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found")
+            return
+        if track_name not in self.seq.tracks:
+            self._emit(f"  Track '{track_name}' not found. Create with: mktrack {track_name}")
+            return
+        self.seq.patterns[pat_name].track = track_name
+        self._emit(f"  ✓ Pattern '{pat_name}' → track '{track_name}'")
+
+    @command("output", "patterns", "set track output routing",
+             usage="output <track> <midi|audio|both>", hint_args=["<track>", "<midi|audio|both>"])
+    def cmd_output(self, args: str) -> None:
+        parts = args.split()
+        if len(parts) < 2:
+            self._emit("Usage: output <track> <midi|audio|both>")
+            return
+        track_name, mode = parts[0], parts[1].lower()
+        if track_name not in self.seq.tracks:
+            self._emit(f"  Track '{track_name}' not found")
+            return
+        if mode not in VALID_OUTPUTS:
+            self._emit(f"  output must be one of: {', '.join(VALID_OUTPUTS)}")
+            return
+        self.seq.tracks[track_name].output = mode
+        self._emit(f"  ✓ Track '{track_name}' output → {mode}")
+
+    @command("instrument", "patterns", "assign a voice to a track",
+             usage="instrument <track> <voice>", hint_args=["<track>", "<voice>"])
+    def cmd_instrument(self, args: str) -> None:
+        from audio.registry import VOICE_REGISTRY, get_voice
+        parts = args.split()
+        if len(parts) < 2:
+            self._emit(f"Usage: instrument <track> <voice>  "
+                       f"— available: {', '.join(sorted(VOICE_REGISTRY.keys()))}")
+            return
+        track_name, voice_name = parts[0], parts[1].lower()
+        if track_name not in self.seq.tracks:
+            self._emit(f"  Track '{track_name}' not found. Create with: mktrack {track_name}")
+            return
+        voice_cls = get_voice(voice_name)
+        if voice_cls is None:
+            self._emit(f"  Unknown voice '{voice_name}'. "
+                       f"Available: {', '.join(sorted(VOICE_REGISTRY.keys()))}")
+            return
+        self.seq.tracks[track_name].instrument = voice_name
+        if self.seq.audio is not None:
+            self.seq.audio.register(track_name, voice_cls)
+        self._emit(f"  ✓ Track '{track_name}' instrument → {voice_name}")
+
+    @command("instruments", "patterns", "list available voice types")
+    def cmd_instruments(self, args: str) -> None:
+        from audio.registry import VOICE_REGISTRY
+        if not VOICE_REGISTRY:
+            self._emit("  No voice types registered")
+            return
+        self._emit("  Available instruments:")
+        for name, cls in sorted(VOICE_REGISTRY.items()):
+            doc = cls.__doc__.splitlines()[0].strip() if cls.__doc__ else ""
+            self._emit(f"    {name:16s} {doc}")
+
+    # ── Synth mode ────────────────────────────────────────────────────────
+
+    @command("synth", "patterns", "enter synth edit mode for a track",
+             usage="synth <track>", hint_args=["<track>"])
+    def cmd_synth(self, args: str) -> None:
+        track_name = args.strip()
+        if not track_name:
+            if self._synth_context:
+                t, s = self._synth_context
+                self._emit(f"  Synth mode: track='{t}' synth=@{s}")
+            else:
+                self._emit("  Not in synth mode. Usage: synth <track>")
+            return
+        track = self.seq.tracks.get(track_name)
+        if track is None:
+            self._emit(f"  Track '{track_name}' not found")
+            return
+        if not track.instrument:
+            self._emit(f"  Track '{track_name}' has no instrument. Use: instrument {track_name} <voice>")
+            return
+        self._synth_context = (track_name, track.instrument)
+        # Solo patterns on this track and start playback
+        for n, p in self.seq.patterns.items():
+            p.muted = p.track != track_name
+        if not self.seq.playing:
+            self.seq.play()
+        self.seq._notify({"type": "ui", "synth_focus": track_name, "patch": dict(track.patch)})
+        self._emit(f"  ✓ Synth mode → '{track_name}' (@{track.instrument})")
+        self._emit("  Commands: set <param> <val>  params  preset save|load <n>  exit")
+
+    @command("exit", "other", "exit synth mode", aliases=["q"])
+    def cmd_exit(self, args: str) -> None:
+        if self._synth_context is None:
+            self._emit("  Not in synth mode")
+            return
+        self._synth_context = None
+        for p in self.seq.patterns.values():
+            p.muted = False
+        self.seq.stop()
+        self.seq._notify({"type": "ui", "synth_focus": None})
+        self._emit("  ✓ Exited synth mode")
+
+    # ── Macros ────────────────────────────────────────────────────────────
+
+    @command("macro", "other", "define/manage reusable command sequences",
+             usage="macro <def|list|show|delete|global|local|edit> ...",
+             hint_args=["<subcommand>", "..."])
+    def cmd_macro(self, args: str) -> None:
+        if not args:
+            self._emit("Usage: macro <def|import|list|show|delete|global|local|edit> ...")
+            return
+        sub, _, rest = args.partition(" ")
+        dispatch = {
+            "def": self._macro_def, "import": self._macro_import,
+            "list": lambda _: self._macro_list(), "show": self._macro_show,
+            "delete": self._macro_delete, "global": self._macro_global,
+            "local": self._macro_local, "edit": self._macro_edit,
+        }
+        if sub.lower() in dispatch:
+            dispatch[sub.lower()](rest.strip())
+        else:
+            self._emit(f"  Unknown macro subcommand: {sub}")
+
+    def _macro_def(self, rest: str) -> None:
+        if not rest:
+            self._emit("Usage: macro def <n> cmd1; cmd2; cmd3")
+            return
+        name, _, cmd_str = rest.partition(" ")
+        if not cmd_str:
+            self._emit("Usage: macro def <n> cmd1; cmd2; cmd3")
+            return
+        if name in self._commands:
+            self._emit(f"  '{name}' is a built-in command")
+            return
+        commands = [c.strip() for c in cmd_str.split(";") if c.strip()]
+        params = self._extract_params(commands)
+        self._macros[name] = Macro(name=name, commands=commands, params=params, scope="project")
+        self._emit(f"  ✓ Defined macro '{name}' ({len(commands)} commands)"
+                   + (f" (params: {', '.join(params)})" if params else ""))
+
+    def _macro_import(self, rest: str) -> None:
+        parts = rest.split(None, 1)
+        if len(parts) < 2:
+            self._emit("Usage: macro import <n> <file.txt>")
+            return
+        name, filepath = parts
+        if name in self._commands:
+            self._emit(f"  '{name}' is a built-in command")
+            return
+        path = Path(filepath)
+        if not path.exists():
+            self._emit(f"  File not found: {filepath}")
+            return
+        commands = [l.strip() for l in path.read_text().splitlines()
+                    if l.strip() and not l.strip().startswith("#")]
+        if not commands:
+            self._emit(f"  No commands found in {filepath}")
+            return
+        params = self._extract_params(commands)
+        self._macros[name] = Macro(name=name, commands=commands, params=params, scope="project")
+        self._emit(f"  ✓ Imported macro '{name}' ({len(commands)} commands)")
+
+    def _macro_list(self) -> None:
+        if not self._macros:
+            self._emit("  No macros defined.")
+            return
+        for macro in self._macros.values():
+            self._emit(f"  {macro.name:16s} [{macro.scope:7s}]  "
+                       f"params: {', '.join(macro.params) or 'none'}")
+
+    def _macro_show(self, name: str) -> None:
+        macro = self._macros.get(name)
+        if not macro:
+            self._emit(f"  Macro '{name}' not found")
+            return
+        self._emit(f"  Macro: {macro.name}  [{macro.scope}]")
+        if macro.params:
+            self._emit(f"  Params: {', '.join(macro.params)}")
+        for i, cmd in enumerate(macro.commands, 1):
+            self._emit(f"    {i}. {cmd}")
+
+    def _macro_delete(self, name: str) -> None:
+        macro = self._macros.pop(name, None)
+        if not macro:
+            self._emit(f"  Macro '{name}' not found")
+            return
+        if macro.scope == "global":
+            self._delete_global_macro(name)
+        self._emit(f"  ✓ Deleted macro '{name}'")
+
+    def _macro_global(self, name: str) -> None:
+        macro = self._macros.get(name)
+        if not macro:
+            self._emit(f"  Macro '{name}' not found")
+            return
+        macro.scope = "global"
+        self._save_global_macro(macro)
+        self._emit(f"  ✓ Macro '{name}' saved to global macros/")
+
+    def _macro_local(self, name: str) -> None:
+        macro = self._macros.get(name)
+        if macro:
+            macro.scope = "project"
+            self._emit(f"  ✓ Macro '{name}' is now project-scoped")
+        else:
+            self._emit(f"  Macro '{name}' not found")
+
+    def _macro_edit(self, name: str) -> None:
+        macro = self._macros.get(name)
+        self.seq._notify({"type": "ui", "macro_edit": name,
+                          "commands": macro.commands if macro else [],
+                          "params": macro.params if macro else []})
+        self._emit(f"  Opening editor for macro '{name}'")
+
+    # ── Undo / Redo / History ─────────────────────────────────────────────
+
+    @command("undo", "other", "undo last command")
+    def cmd_undo(self, args: str) -> None:
+        if not self._undo_stack:
+            self._emit("  Nothing to undo")
+            return
+        hist_id, snapshot = self._undo_stack.pop()
+        self._redo_stack.append((hist_id, self._snapshot()))
+        self._restore(snapshot)
+        self._emit(f"  ✓ Undid command #{hist_id}")
+
+    @command("redo", "other", "redo last undone command")
+    def cmd_redo(self, args: str) -> None:
+        if not self._redo_stack:
+            self._emit("  Nothing to redo")
+            return
+        hist_id, snapshot = self._redo_stack.pop()
+        self._undo_stack.append((hist_id, self._snapshot()))
+        self._restore(snapshot)
+        self._emit(f"  ✓ Redid command #{hist_id}")
+
+    @command("history", "other", "view/edit command history",
+             usage="history <view|delete|copy|paste> [args]",
+             hint_args=["<subcommand>", "[args]"])
+    def cmd_history(self, args: str) -> None:
+        if not args:
+            self._emit("Usage: history <view|delete|copy|paste> [args]")
+            return
+        sub, _, rest = args.partition(" ")
+        dispatch = {"view": self._history_view, "delete": self._history_delete,
+                    "copy": self._history_copy, "paste": self._history_paste}
+        if sub.lower() in dispatch:
+            dispatch[sub.lower()](rest.strip())
+        else:
+            self._emit(f"  Unknown history subcommand: {sub}")
+
+    def _parse_history_range(self, spec: str) -> list[int]:
+        spec = spec.strip()
+        if "-" in spec:
+            m = re.match(r"(\d+)-(\d+)", spec)
+            if m:
+                return list(range(int(m.group(1)), int(m.group(2)) + 1))
+        return [int(spec)] if spec.isdigit() else []
+
+    def _history_view(self, rest: str) -> None:
+        if not self._history:
+            self._emit("  No command history")
+            return
+        if not rest:
+            for hid, line in self._history:
+                self._emit(f"  #{hid} {line}")
+        else:
+            ids = set(self._parse_history_range(rest))
+            found = False
+            for hid, line in self._history:
+                if hid in ids:
+                    self._emit(f"  #{hid} {line}")
+                    found = True
+            if not found:
+                self._emit(f"  No history entries matching '{rest}'")
+
+    def _history_delete(self, rest: str) -> None:
+        if not rest:
+            self._emit("Usage: history delete <id|range>")
+            return
+        ids = set(self._parse_history_range(rest))
+        before = len(self._history)
+        self._history = [(hid, line) for hid, line in self._history if hid not in ids]
+        self._emit(f"  ✓ Deleted {before - len(self._history)} history entry(ies)")
+
+    def _history_copy(self, rest: str) -> None:
+        ids = set(self._parse_history_range(rest))
+        commands = [line for hid, line in self._history if hid in ids]
+        if commands:
+            self._clipboard = commands
+            self._emit(f"  ✓ Copied {len(commands)} command(s)")
+        else:
+            self._emit(f"  No history entries matching '{rest}'")
+
+    def _history_paste(self, rest: str) -> None:
+        if not self._clipboard:
+            self._emit("  Clipboard is empty")
+            return
+        for cmd_line in self._clipboard:
+            self._emit(f"  > {cmd_line}")
+            _, out = self.handle(cmd_line)
+            self._output.extend(out)
+
+    # ── Other commands ────────────────────────────────────────────────────
+
+    @command("drums", "other", "show drum name → note mapping")
+    def cmd_drums(self, args: str) -> None:
+        self._emit("  Drum aliases:")
+        for name, note in sorted(DRUM_MAP.items(), key=lambda x: x[1]):
+            self._emit(f"    {name:10s} → {note} ({self._note_name(note)})")
+
+    @command("drummap", "other", "edit drum name mappings",
+             usage="drummap <n> <note> | reset", hint_args=["<n>", "<note>", "| reset"])
+    def cmd_drummap(self, args: str) -> None:
+        parts = args.split()
+        if not parts:
+            self._emit("Usage: drummap <n> <note>  or  drummap reset")
+            return
+        if parts[0] == "reset":
+            DRUM_MAP.clear()
+            DRUM_MAP.update(_GM_DRUM_DEFAULTS)
+            self._emit("  ✓ Drum map reset to GM defaults")
+            return
+        if len(parts) == 1:
+            name = parts[0].lower()
+            if name in DRUM_MAP:
+                self._emit(f"  {name} → {DRUM_MAP[name]} ({self._note_name(DRUM_MAP[name])})")
+            else:
+                self._emit(f"  '{name}' not in drum map")
+            return
+        name = parts[0].lower()
+        try:
+            new_note = int(parts[1]) if parts[1].isdigit() else note_name_to_midi(parts[1], self.seq.octave_offset)
+        except ValueError as e:
+            self._emit(f"  Error: {e}")
+            return
+        old_note = DRUM_MAP.get(name)
+        DRUM_MAP[name] = new_note
+        replace_notes = set()
+        if old_note is not None and old_note != new_note:
+            replace_notes.add(old_note)
+        gm = _GM_DRUM_DEFAULTS.get(name)
+        if gm is not None and gm != new_note:
+            replace_notes.add(gm)
+        moved = 0
+        for pat in self.seq.patterns.values():
+            if pat.channel != 9:
+                continue
+            for step in list(pat.data.keys()):
+                pat.data[step] = [(new_note, v, g) if n in replace_notes else (n, v, g)
+                                  for n, v, g in pat.data[step]]
+                moved += sum(1 for n, _v, _g in pat.data[step] if n == new_note)
+            for old in replace_notes:
+                if old in pat.muted_notes:
+                    pat.muted_notes.discard(old)
+                    pat.muted_notes.add(new_note)
+                if old in pat.swing_notes:
+                    pat.swing_notes[new_note] = pat.swing_notes.pop(old)
+        self._emit(f"  ✓ {name} → {new_note} ({self._note_name(new_note)})")
+        if moved:
+            self._emit(f"    Updated {moved} hit(s) in drum patterns")
+
+    @command("describe", "other", "show compact song overview")
+    def cmd_describe(self, args: str) -> None:
+        self._emit(self.seq.describe())
+
+    @command("dump", "other", "show full song state as JSON")
+    def cmd_dump(self, args: str) -> None:
+        state = self.seq.get_state()
+        state.pop("type", None)
+        self._emit(json.dumps(state, indent=2))
+
+    @command("save", "other", "save session", usage="save [file]", hint_args=["[file.json]"])
+    def cmd_save(self, args: str) -> None:
+        filepath = args if args else "session.json"
+        path = self.seq.save(filepath)
+        project_macros = {n: m.to_dict() for n, m in self._macros.items() if m.scope == "project"}
+        if project_macros:
+            with open(path) as f:
+                data = json.load(f)
+            data["macros"] = project_macros
+            with open(path, "w") as f:
+                json.dump(data, f, indent=2)
+        self._emit(f"  ✓ Saved to {path}")
+
+    @command("load", "other", "load session from file",
+             usage="load <file>", hint_args=["<file.json>"])
+    def cmd_load(self, args: str) -> None:
+        if not args:
+            self._emit("Usage: load <file.json>")
+            return
+        if not args.endswith(".json"):
+            self._emit("  load expects a .json file. Did you mean: run " + args)
+            return
+        path = self.seq.load(args)
+        with open(args) as f:
+            data = json.load(f)
+        if "macros" in data:
+            for name, mdata in data["macros"].items():
+                macro = Macro.from_dict(mdata)
+                macro.scope = "project"
+                self._macros[name] = macro
+        self.seq.sync_audio()
+        self._emit(f"  ✓ Loaded from {path} ({len(self.seq.patterns)} patterns, {self.seq.bpm} BPM)")
+
+    @command("run", "other", "run a command script",
+             usage="run <file>", hint_args=["<file.txt>"])
+    def cmd_run(self, args: str) -> None:
+        if not args:
+            self._emit("Usage: run <file.txt>")
+            return
+        path = Path(args)
+        if not path.exists():
+            self._emit(f"  File not found: {args}")
+            return
+        count = 0
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            self._emit(f"  > {line}")
+            _, out = self.handle(line)
+            self._output.extend(out)
+            count += 1
+        self._emit(f"  ✓ Ran {count} commands from {path}")
+
+    @command("select", "patterns", "switch detail view to named pattern",
+             usage="select <pattern>", hint_args=["<pattern>"])
+    def cmd_select(self, args: str) -> None:
+        if not args or args not in self.seq.patterns:
+            self._emit(f"  Pattern '{args}' not found" if args else "Usage: select <pattern>")
+            return
+        self.seq._notify({"type": "ui", "select": args})
+        self._emit(f"  ✓ Selected '{args}'")
+
+    @command("up", "other", "scroll detail view up")
+    def cmd_up(self, args: str) -> None:
+        self.seq._notify({"type": "ui", "scroll": "up"})
+
+    @command("down", "other", "scroll detail view down", aliases=["dn"])
+    def cmd_down(self, args: str) -> None:
+        self.seq._notify({"type": "ui", "scroll": "down"})
+
+    @command("fold", "other", "collapse pattern display",
+             usage="fold <pattern>", hint_args=["<pattern>"])
+    def cmd_fold(self, args: str) -> None:
+        if not args or args not in self.seq.patterns:
+            self._emit(f"  Pattern '{args}' not found" if args else "Usage: fold <pattern>")
+            return
+        self.seq._notify({"type": "ui", "fold": args})
+
+    @command("unfold", "other", "expand pattern display",
+             usage="unfold <pattern>", hint_args=["<pattern>"])
+    def cmd_unfold(self, args: str) -> None:
+        if not args or args not in self.seq.patterns:
+            self._emit(f"  Pattern '{args}' not found" if args else "Usage: unfold <pattern>")
+            return
+        self.seq._notify({"type": "ui", "unfold": args})
+
+    @command("tab", "other", "switch log tab", aliases=["t"])
+    def cmd_tab(self, args: str) -> None:
+        self.seq._notify({"type": "ui", "tab": args.strip().lower() or "toggle"})
+
+    @command("width", "other", "set layout width",
+             usage="width <compact|normal|wide|full>",
+             hint_args=["<compact|normal|wide|full>"], aliases=["w"])
+    def cmd_width(self, args: str) -> None:
+        presets = {"compact": "960px", "normal": "1200px", "wide": "1600px", "full": "none"}
+        label = args.strip().lower()
+        if label not in presets:
+            self._emit(f"  Unknown width '{args}'. Use: compact, normal, wide, full")
+            return
+        self.seq._notify({"type": "ui", "width": presets[label]})
+        self._emit(f"  ✓ Layout width → {label} ({presets[label]})")
+
+    @command("midi", "other", "toggle MIDI monitor")
+    def cmd_midi_toggle(self, args: str) -> None:
+        self.seq._notify({"type": "ui", "toggle": "midi"})
+
+    @command("explain", "other", "detailed command help",
+             usage="explain <command>", hint_args=["<command>"])
+    def cmd_explain(self, args: str) -> None:
+        if not args:
+            self._emit(f"  Usage: explain <command>  Available: {', '.join(sorted(_COMMAND_DETAILS.keys()))}")
+            return
+        cmd_def = self._commands.get(args.strip().lower())
+        if not cmd_def:
+            self._emit(f"  Unknown command '{args}'. Try: help")
+            return
+        detail = _COMMAND_DETAILS.get(cmd_def.name)
+        if not detail:
+            self._emit(f"  {cmd_def.name}: {cmd_def.description}")
+            self._emit(f"  Usage: {cmd_def.usage or cmd_def.name}")
+            self._emit("  (No detailed explanation available)")
+            return
+        lines = ["", f"  EXPLAIN: {cmd_def.name}", "  " + "─" * 40,
+                 *[f"  {line}" for line in detail.splitlines()], ""]
+        for line in lines:
+            self._emit(line)
+        self.seq._notify({"type": "ui", "explain": True, "lines": lines})
+
+    @command("cls", "other", "clear the log view")
+    def cmd_cls(self, args: str) -> None:
+        self.seq._notify({"type": "ui", "clear_log": True})
+
+    @command("help", "other", "show commands", aliases=["?"])
+    def cmd_help(self, args: str) -> None:
+        self.seq._notify({"type": "ui", "toggle": "help"})
+        self._emit("\n  MIDI Chat Sequencer — Commands")
+        self._emit("  " + "─" * 50)
+        by_cat: dict[str, list[CommandDef]] = {}
+        for cmd_def in _command_registry:
+            if not cmd_def.hidden:
+                by_cat.setdefault(cmd_def.category, []).append(cmd_def)
+        for cat in CATEGORY_ORDER:
+            cmds = by_cat.get(cat, [])
+            if not cmds:
+                continue
+            self._emit(f"\n  {cat.upper()}")
+            for c in cmds:
+                name = c.usage if c.usage else c.name
+                aliases = f" (alias: {', '.join(c.aliases)})" if c.aliases else ""
+                self._emit(f"    {name:36s} {c.description}{aliases}")
+        if self._macros:
+            self._emit("\n  MACROS")
+            for macro in self._macros.values():
+                params = " ".join(f"{p}=<val>" for p in macro.params)
+                usage = f"{macro.name} {params}" if params else macro.name
+                desc = macro.description or f"[{macro.scope}] {len(macro.commands)} commands"
+                self._emit(f"    {usage:36s} {desc}")
+        self._emit("")
+
+    @command("reset", "other", "clear everything and start fresh")
+    def cmd_reset(self, args: str) -> None:
+        if self.seq.playing:
+            self.seq.stop()
+        self.seq.patterns.clear()
+        self.seq.tracks.clear()
+        self._history.clear()
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        self._clipboard.clear()
+        self._next_id = 1
+        self._synth_context = None
+        self._macros = {n: m for n, m in self._macros.items() if m.scope == "global"}
+        self._emit("  ✓ Reset — all patterns, tracks, history, and project macros cleared")
+
+    @command("quit", "other", "shutdown")
+    def cmd_quit(self, args: str) -> None:
+        self.seq.close()
+        self._emit("Bye!")
+        return False
+
+    # ── Dispatcher ────────────────────────────────────────────────────────
+
+    def handle(self, line: str) -> tuple[bool, list[str]]:
+        self._output = []
+        line = line.strip()
+        if not line:
+            return True, []
+
+        # ── @ prefix: synth namespace commands ───────────────────────────
+        if line.startswith("@"):
+            token, _, rest = line[1:].partition(" ")
+            synth_name = token.lower()
+            self._output.extend(self._synth_dispatcher.dispatch(synth_name, rest.strip()))
+            self._notify_state()
+            return True, self._output
+
+        cmd, _, args = line.partition(" ")
+        cmd = cmd.lower()
+        args = args.strip()
+
+        # ── Synth mode shorthand ──────────────────────────────────────────
+        # In synth mode, bare commands route to the active synth dispatcher
+        SYNTH_MODE_CMDS = {"set", "params", "preset", "reset"}
+        if self._synth_context and cmd in SYNTH_MODE_CMDS:
+            track_name, synth_name = self._synth_context
+            full_args = f"{cmd} {track_name} {args}".strip()
+            self._output.extend(self._synth_dispatcher.dispatch(synth_name, full_args))
+            self._notify_state()
+            return True, self._output
+
+        logger.debug("cmd: %s %s", cmd, args)
+
+        PATTERN_COMMANDS = {
+            "put", "show", "clear", "euclid", "arp", "vel", "remove",
+            "swing", "auto", "replace", "transpose", "mute", "unmute",
+            "solo", "fold", "unfold", "select",
+        }
+        is_meta = cmd in self._META_COMMANDS
+
+        try:
+            if not is_meta:
+                snapshot = self._snapshot()
+
+            cmd_def = self._commands.get(cmd)
+            if cmd_def is not None:
+                result = getattr(self, cmd_def.handler)(args)
+                if result is False:
+                    return False, self._output
+            elif cmd in self._macros:
+                self._run_macro(self._macros[cmd], args)
+            else:
+                self._emit(f"  Unknown command: {cmd}. Type 'help' for commands.")
+
+            if not is_meta:
+                hist_id = self._next_id
+                self._next_id += 1
+                self._history.append((hist_id, line))
+                self._undo_stack.append((hist_id, snapshot))
+                self._redo_stack.clear()
+                if len(self._undo_stack) > self._max_undo:
+                    self._undo_stack = self._undo_stack[-self._max_undo:]
+
+            if cmd in PATTERN_COMMANDS and args:
+                pat_name = args.split()[0]
+                if pat_name in self.seq.patterns:
+                    self.seq._notify({"type": "ui", "select": pat_name})
+
+            self._notify_state()
+        except Exception as e:
+            logger.error("Command error: %s %s", cmd, args, exc_info=True)
+            self._emit(f"  Error: {e}")
+
+        return True, self._output
+
+    def run(self) -> None:
+        print("\n🎹 MIDI Chat Sequencer")
+        print("   Type 'help' for commands, 'quit' to exit.\n")
+        try:
+            while True:
+                try:
+                    line = input("♪ ")
+                except EOFError:
+                    break
+                cont, output = self.handle(line)
+                for ln in output:
+                    print(ln)
+                if not cont:
+                    break
+        except KeyboardInterrupt:
+            print()
+            self.seq.close()

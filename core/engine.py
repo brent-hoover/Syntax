@@ -1,0 +1,434 @@
+"""Sequencer engine — MIDI playback and timing."""
+
+import json
+import logging
+import sys
+import threading
+import time
+from pathlib import Path
+
+import mido
+
+from core.constants import _GM_DRUM_DEFAULTS, DRUM_MAP, OCTAVE_PRESETS
+from core.helpers import _load_settings, midi_to_note_name
+from core.pattern import Pattern, remap_drum_notes
+from core.tracks import Track
+
+logger = logging.getLogger(__name__)
+
+
+class Sequencer:
+    def __init__(self, port_name: str = "Chat Sequencer") -> None:
+        self.bpm = 120
+        self.steps_per_beat = 4  # 16th notes
+        self.playing = False
+        self.current_step = 0
+        self.patterns: dict[str, Pattern] = {}
+        self.tracks: dict[str, Track] = {}
+        self.audio = None  # AudioEngine — injected by server/desktop after init
+        settings = _load_settings()
+        self.octave_offset: int = settings.get("octave_offset", 0)
+        self.active_notes: list[tuple[int, int, float]] = []  # (note, channel, off_time)
+        self.audio_active_notes: list[tuple[int, str, float]] = []  # (note, track_name, off_time)
+
+        try:
+            self.port = mido.open_output(port_name, virtual=True)
+            logger.info("Opened virtual MIDI port: %s", port_name)
+            print(f"✓ Virtual MIDI port '{port_name}' created.")
+            print(f"  → In your Synth software : set MIDI input to '{port_name}'")
+        except Exception:
+            available = mido.get_output_names()
+            match = [p for p in available if port_name.lower() in p.lower()]
+            if match:
+                self.port = mido.open_output(match[0])
+                logger.info("Connected to existing MIDI port: %s", match[0])
+                print(f"✓ Connected to existing port '{match[0]}'")
+            else:
+                logger.error("Could not create virtual MIDI port. Available: %s", available)
+                print("✗ Could not create virtual port. Available ports:")
+                for p in available:
+                    print(f"    {p}")
+                print("  On Windows, install loopMIDI and create a port named 'Chat Sequencer'.")
+                sys.exit(1)
+
+        self._listeners: list = []
+        self._thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
+
+    def add_listener(self, callback) -> None:
+        self._listeners.append(callback)
+
+    def remove_listener(self, callback) -> None:
+        self._listeners.remove(callback)
+
+    def _notify(self, event: dict) -> None:
+        for cb in self._listeners:
+            cb(event)
+
+    @property
+    def step_duration(self) -> float:
+        return 60.0 / (self.bpm * self.steps_per_beat)
+
+    def _send(self, msg) -> None:
+        self.port.send(msg)
+
+    def _fire_notes(self, pat, step_notes, now, *, step=None, swing=0) -> None:
+        """Send note events for a pattern step, routing via track config."""
+        track = self.tracks.get(pat.track) if pat.track else None
+        send_midi = track.sends_midi if track else True
+        send_audio = (
+            (track.sends_audio and self.audio is not None and track.instrument is not None)
+            if track
+            else False
+        )
+
+        fired = []
+        for note, vel, gate in step_notes:
+            if note in pat.muted_notes:
+                continue
+
+            if send_midi:
+                msg = mido.Message("note_on", note=note, channel=pat.channel, velocity=vel)
+                self._send(msg)
+                off_time = now + self.step_duration * gate * 0.9
+                self.active_notes.append((note, pat.channel, off_time))
+
+            if send_audio:
+                off_time = now + self.step_duration * gate * 0.9
+                self.audio.note_on(note, vel, track.instrument, patch=dict(track.patch))
+                self.audio_active_notes.append((note, track.instrument, off_time))
+
+            note_name = midi_to_note_name(note, self.octave_offset)
+            fired.append(
+                {
+                    "note": note,
+                    "name": note_name,
+                    "vel": vel,
+                    "gate": gate,
+                    "ch": pat.channel,
+                    "swing": swing,
+                }
+            )
+        if fired:
+            self._notify(
+                {
+                    "type": "midi_out",
+                    "pattern": pat.name,
+                    "step": step if step is not None else -1,
+                    "notes": fired,
+                }
+            )
+
+    def _interpolate_cc(
+        self, keyframes: dict[int, int], step: int, total_steps: int, mode: str
+    ) -> int:
+        """Interpolate CC value at a given step from keyframes with wrap-around."""
+        if not keyframes:
+            return 0
+        sorted_steps = sorted(keyframes.keys())
+        if len(sorted_steps) == 1:
+            return keyframes[sorted_steps[0]]
+        step = step % total_steps
+        if step in keyframes:
+            return keyframes[step]
+        prev_s = next_s = None
+        for s in sorted_steps:
+            if s < step:
+                prev_s = s
+            elif s > step and next_s is None:
+                next_s = s
+        if prev_s is None:
+            prev_s = sorted_steps[-1]
+        if next_s is None:
+            next_s = sorted_steps[0]
+        prev_v = keyframes[prev_s]
+        next_v = keyframes[next_s]
+        if prev_s < next_s:
+            span = next_s - prev_s
+            pos = step - prev_s
+        else:
+            span = (total_steps - prev_s) + next_s
+            pos = (step - prev_s) % total_steps
+        t = pos / span if span > 0 else 0.0
+        if mode == "step":
+            return prev_v
+        elif mode == "exp":
+            t = t * t
+        return max(0, min(127, round(prev_v + (next_v - prev_v) * t)))
+
+    def _all_notes_off(self) -> None:
+        for note, ch, _off_time in self.active_notes:
+            self._send(mido.Message("note_off", note=note, channel=ch, velocity=0))
+        for ch in range(16):
+            self._send(mido.Message("control_change", channel=ch, control=123, value=0))
+        if self.audio is not None:
+            for note, track_name, _off_time in self.audio_active_notes:
+                self.audio.note_off(note, track_name)
+        self.audio_active_notes.clear()
+
+    def _kill_thread(self) -> None:
+        self._stop_event.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2)
+        self._thread = None
+
+    def _run(self) -> None:
+        _debug = logger.isEnabledFor(logging.DEBUG)
+        while not self._stop_event.is_set():
+            try:
+                step_time = time.perf_counter()
+                now = step_time
+                if _debug:
+                    logger.debug("step %d", self.current_step)
+
+                still_active = []
+                for note, ch, off_time in self.active_notes:
+                    if now >= off_time:
+                        self._send(mido.Message("note_off", note=note, channel=ch, velocity=0))
+                    else:
+                        still_active.append((note, ch, off_time))
+                self.active_notes = still_active
+
+                if self.audio is not None:
+                    audio_still_active = []
+                    for note, track_name, off_time in self.audio_active_notes:
+                        if now >= off_time:
+                            self.audio.note_off(note, track_name)
+                        else:
+                            audio_still_active.append((note, track_name, off_time))
+                    self.audio_active_notes = audio_still_active
+
+                if self._stop_event.is_set():
+                    break
+
+                is_odd_step = self.current_step % 2 == 1
+                for pat in self.patterns.values():
+                    if pat.muted:
+                        continue
+                    cur = self.current_step % pat.steps
+
+                    if pat.cc_auto:
+                        cc_sent = []
+                        for cc_num, keyframes in pat.cc_auto.items():
+                            mode = pat.cc_interp.get(cc_num, "linear")
+                            val = self._interpolate_cc(keyframes, cur, pat.steps, mode)
+                            self._send(
+                                mido.Message(
+                                    "control_change", channel=pat.channel, control=cc_num, value=val
+                                )
+                            )
+                            cc_sent.append({"cc": cc_num, "value": val})
+                        if cc_sent:
+                            self._notify(
+                                {
+                                    "type": "midi_out",
+                                    "pattern": pat.name,
+                                    "step": cur,
+                                    "notes": [],
+                                    "cc": cc_sent,
+                                }
+                            )
+
+                    step_notes = pat.data.get(cur, [])
+                    if not step_notes:
+                        continue
+                    if not is_odd_step:
+                        self._fire_notes(pat, step_notes, now, step=cur)
+                    else:
+                        straight = []
+                        by_swing: dict[int, list] = {}
+                        for entry in step_notes:
+                            note = entry[0]
+                            sw = pat.swing_notes.get(note, pat.swing)
+                            if sw == 0:
+                                straight.append(entry)
+                            else:
+                                by_swing.setdefault(sw, []).append(entry)
+                        if straight:
+                            self._fire_notes(pat, straight, now, step=cur)
+                        for sw_val, notes in by_swing.items():
+                            delay = self.step_duration * (sw_val / 100) * 0.5
+                            threading.Timer(
+                                delay,
+                                self._fire_notes,
+                                args=(pat, notes, now + delay),
+                                kwargs={"step": cur, "swing": sw_val},
+                            ).start()
+
+                self.current_step += 1
+                self._notify({"type": "playhead", "step": self.current_step - 1})
+
+                elapsed = time.perf_counter() - step_time
+                sleep_time = self.step_duration - elapsed
+                if sleep_time > 0:
+                    self._stop_event.wait(sleep_time)
+            except Exception:
+                logger.error("Exception in playback thread", exc_info=True)
+                break
+
+    def play(self) -> str | None:
+        if self.playing:
+            return None
+        logger.info("Starting playback at %s BPM", self.bpm)
+        self._kill_thread()
+        self.playing = True
+        self.current_step = 0
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="sequencer-playback")
+        self._thread.start()
+        self._notify({"type": "transport", "playing": True, "bpm": self.bpm})
+        return f"▶ Playing at {self.bpm} BPM"
+
+    def stop(self) -> str | None:
+        if not self.playing:
+            return None
+        logger.info("Stopping playback")
+        self.playing = False
+        self._kill_thread()
+        self._all_notes_off()
+        self.active_notes.clear()
+        self.audio_active_notes.clear()
+        self._notify({"type": "transport", "playing": False, "bpm": self.bpm})
+        return "⏹ Stopped"
+
+    def close(self) -> None:
+        self.stop()
+        self.port.close()
+        logger.info("MIDI port closed")
+
+    def get_state(self) -> dict:
+        return {
+            "type": "state",
+            "bpm": self.bpm,
+            "playing": self.playing,
+            "octave_offset": self.octave_offset,
+            "patterns": {name: pat.to_dict() for name, pat in self.patterns.items()},
+            "tracks": {name: t.to_dict() for name, t in self.tracks.items()},
+            "drum_map": {v: k for k, v in DRUM_MAP.items()},
+        }
+
+    def describe(self) -> str:
+        """Return a compact human-readable description of the full song state."""
+        lines = []
+        status = "playing" if self.playing else "stopped"
+        preset = next(
+            (k for k, v in OCTAVE_PRESETS.items() if v == self.octave_offset),
+            "custom",
+        )
+        lines.append(f"BPM: {self.bpm}  Status: {status}  Octave: {preset}")
+        lines.append(f"Patterns: {len(self.patterns)}")
+        lines.append("")
+        if not self.patterns:
+            lines.append("(no patterns)")
+            return "\n".join(lines)
+
+        reverse_drums = {v: k for k, v in DRUM_MAP.items()}
+        for pat in self.patterns.values():
+            muted = " [MUTED]" if pat.muted else ""
+            swing_info = f" swing={pat.swing}%" if pat.swing else ""
+            lines.append(
+                f'Pattern "{pat.name}" (ch={pat.channel}, {pat.steps} steps{muted}{swing_info}):'
+            )
+            all_notes: set[int] = set()
+            for step_notes in pat.data.values():
+                for n, _v, _g in step_notes:
+                    all_notes.add(n)
+            if not all_notes:
+                lines.append("  (empty)")
+            else:
+                for note in sorted(all_notes):
+                    if pat.channel == 9 and note in reverse_drums:
+                        label = f"{reverse_drums[note]}({note})"
+                    else:
+                        label = f"{midi_to_note_name(note, self.octave_offset)}({note})"
+                    hits = []
+                    for step in sorted(pat.data.keys()):
+                        for n, v, g in pat.data[step]:
+                            if n == note:
+                                hits.append((step, v, g))
+                    steps = [h[0] for h in hits]
+                    vels = {h[1] for h in hits}
+                    gates = {h[2] for h in hits}
+                    suffix = ""
+                    if len(vels) == 1:
+                        v = next(iter(vels))
+                        if v != 100:
+                            suffix += f" v{v}"
+                    else:
+                        suffix += f" v[{','.join(str(v) for v in sorted(vels))}]"
+                    if len(gates) == 1:
+                        g = next(iter(gates))
+                        if g != 1:
+                            suffix += f" g{g}"
+                    else:
+                        suffix += f" g[{','.join(str(g) for g in sorted(gates))}]"
+                    if note in pat.swing_notes:
+                        suffix += f" sw{pat.swing_notes[note]}%"
+                    if note in pat.muted_notes:
+                        suffix += " [muted]"
+                    lines.append(f"  {label:>14s}: [{','.join(str(s) for s in steps)}]{suffix}")
+            if pat.cc_auto:
+                for cc_num in sorted(pat.cc_auto):
+                    mode = pat.cc_interp.get(cc_num, "linear")
+                    kf = pat.cc_auto[cc_num]
+                    kf_str = " ".join(f"{s}:{v}" for s, v in sorted(kf.items()))
+                    lines.append(f"  CC{cc_num} ({mode}): {kf_str}")
+            lines.append("")
+        return "\n".join(lines)
+
+    def sync_audio(self) -> None:
+        """Re-register all track instruments with the audio engine.
+
+        Called after engine start or session load to ensure any saved track
+        assignments are wired up to the audio engine.
+        """
+        if self.audio is None:
+            return
+        from audio.registry import get_voice
+
+        for track in self.tracks.values():
+            if track.instrument:
+                voice_cls = get_voice(track.instrument)
+                if voice_cls is not None:
+                    self.audio.register(track.name, voice_cls)
+                    logger.debug(
+                        "Synced instrument '%s' → track '%s'", track.instrument, track.name
+                    )
+                else:
+                    logger.warning(
+                        "Unknown instrument '%s' on track '%s'", track.instrument, track.name
+                    )
+
+    def save(self, filepath: str) -> str:
+        data = {
+            "bpm": self.bpm,
+            "steps_per_beat": self.steps_per_beat,
+            "octave_offset": self.octave_offset,
+            "patterns": {name: pat.to_dict() for name, pat in self.patterns.items()},
+            "tracks": {name: t.to_dict() for name, t in self.tracks.items()},
+            "drum_map": dict(DRUM_MAP),
+        }
+        path = Path(filepath)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(data, f, indent=2)
+        logger.info("Saved %d patterns to %s", len(self.patterns), path)
+        return str(path)
+
+    def load(self, filepath: str) -> str:
+        with open(filepath) as f:
+            data = json.load(f)
+        self.bpm = data["bpm"]
+        self.steps_per_beat = data.get("steps_per_beat", 4)
+        self.octave_offset = data.get("octave_offset", 0)
+        self.patterns.clear()
+        for name, pat_dict in data["patterns"].items():
+            self.patterns[name] = Pattern.from_dict(pat_dict)
+        self.tracks.clear()
+        for name, track_dict in data.get("tracks", {}).items():
+            self.tracks[name] = Track.from_dict(track_dict)
+        DRUM_MAP.clear()
+        DRUM_MAP.update(data.get("drum_map", _GM_DRUM_DEFAULTS))
+        remap_drum_notes(self.patterns)
+        logger.info("Loaded %d patterns from %s", len(self.patterns), filepath)
+        return str(filepath)
