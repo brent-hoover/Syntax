@@ -1,0 +1,473 @@
+"""Tests for audio engine, voices, and synth dispatcher."""
+
+from __future__ import annotations
+
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+import pytest
+
+from audio.engine import AudioEngine
+from audio.synths.sine import SineVoice
+from audio.synths.subtr import SubtractiveVoice
+from audio.voice import Voice
+
+# ── Fixtures ──────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture(autouse=True)
+def _set_sample_rate():
+    """Ensure Voice.SAMPLE_RATE is set for all tests."""
+    Voice.SAMPLE_RATE = 48000
+    yield
+
+
+@pytest.fixture()
+def sine():
+    return SineVoice(note=60, velocity=100)
+
+
+@pytest.fixture()
+def subtr():
+    return SubtractiveVoice(note=60, velocity=100)
+
+
+@pytest.fixture()
+def sequencer():
+    """A minimal Sequencer with mocked MIDI port for synth dispatcher tests."""
+    from sequencer import ChatInterface
+
+    with patch("mido.open_output", return_value=MagicMock()):
+        ci = ChatInterface()
+    return ci
+
+
+# ── Voice base class ──────────────────────────────────────────────────────────
+
+
+class TestVoiceBase:
+    def test_patch_defaults(self):
+        """Voice with no patch uses PARAMS defaults."""
+        v = SineVoice(note=60, velocity=100)
+        assert v.p("attack") == SineVoice.PARAMS["attack"].default
+
+    def test_patch_override(self):
+        """Voice with patch overrides specific params."""
+        v = SineVoice(note=60, velocity=100, patch={"attack": 0.5})
+        assert v.p("attack") == pytest.approx(0.5)
+        # Other params remain at default
+        assert v.p("release") == SineVoice.PARAMS["release"].default
+
+    def test_amplitude_from_velocity(self):
+        v = SineVoice(note=60, velocity=64)
+        assert v.amplitude == pytest.approx(64 / 127.0)
+
+    def test_midi_to_hz_a4(self):
+        assert Voice.midi_to_hz(69) == pytest.approx(440.0)
+
+    def test_midi_to_hz_c4(self):
+        assert Voice.midi_to_hz(60) == pytest.approx(261.63, rel=1e-3)
+
+    def test_is_done_initially_false(self, sine):
+        assert not sine.is_done
+
+    def test_release_sets_flag(self, sine):
+        sine.release()
+        assert sine._released
+
+    def test_double_release_safe(self, sine):
+        """Calling release() twice should not raise or corrupt state."""
+        sine.release()
+        sine.release()
+        assert sine._released
+
+
+# ── SineVoice ─────────────────────────────────────────────────────────────────
+
+
+class TestSineVoice:
+    def test_renders_correct_shape(self, sine):
+        buf = sine.render(256)
+        assert buf.shape == (256, 2)
+        assert buf.dtype == np.float32
+
+    def test_renders_nonzero(self, sine):
+        buf = sine.render(256)
+        assert np.any(buf != 0.0)
+
+    def test_stereo_channels_equal(self, sine):
+        buf = sine.render(256)
+        np.testing.assert_array_equal(buf[:, 0], buf[:, 1])
+
+    def test_goes_silent_after_release(self, sine):
+        """After release + enough render calls, voice.is_done == True."""
+        sine.release()
+        max_blocks = int(float(sine.p("release")) * Voice.SAMPLE_RATE / 256) + 20
+        for _ in range(max_blocks):
+            sine.render(256)
+            if sine.is_done:
+                break
+        assert sine.is_done, "Voice should be done after release expired"
+
+    def test_attack_applied(self):
+        """With a long attack, the very first sample should be near zero."""
+        v = SineVoice(note=60, velocity=127, patch={"attack": 1.0})
+        buf = v.render(256)
+        assert abs(buf[0, 0]) < 0.01
+
+    def test_sustain_level(self):
+        """After attack+decay, output magnitude should reflect sustain."""
+        sr = Voice.SAMPLE_RATE
+        v = SineVoice(note=60, velocity=127, patch={
+            "attack": 0.001, "decay": 0.001, "sustain": 0.5, "release": 10.0
+        })
+        # Render enough to clear attack+decay
+        v.render(sr // 10)
+        buf = v.render(256)
+        peak = np.max(np.abs(buf))
+        # Should be around sustain (0.5) × amplitude (1.0), not full 1.0
+        assert peak < 0.7
+
+
+# ── SubtractiveVoice ──────────────────────────────────────────────────────────
+
+
+class TestSubtractiveVoice:
+    def test_renders_correct_shape(self, subtr):
+        buf = subtr.render(256)
+        assert buf.shape == (256, 2)
+        assert buf.dtype == np.float32
+
+    def test_renders_nonzero(self, subtr):
+        buf = subtr.render(256)
+        assert np.any(buf != 0.0)
+
+    def test_goes_silent_after_release(self, subtr):
+        subtr.release()
+        max_blocks = int(float(subtr.p("release")) * Voice.SAMPLE_RATE / 256) + 20
+        for _ in range(max_blocks):
+            subtr.render(256)
+            if subtr.is_done:
+                break
+        assert subtr.is_done, "Voice should be done after release expired"
+
+    def test_waveforms_differ(self):
+        """Different waveform settings should produce different audio."""
+        common = {"cutoff": 20000.0, "env_amt": 0.0}
+        saw  = SubtractiveVoice(note=60, velocity=100, patch={"wave": "saw",    **common})
+        sq   = SubtractiveVoice(note=60, velocity=100, patch={"wave": "square", **common})
+        tri  = SubtractiveVoice(note=60, velocity=100, patch={"wave": "tri",    **common})
+        sine = SubtractiveVoice(note=60, velocity=100, patch={"wave": "sine",   **common})
+        frames = 1024
+        buffers = [v.render(frames)[:, 0] for v in (saw, sq, tri, sine)]
+        # Each pair should differ
+        for i in range(len(buffers)):
+            for j in range(i + 1, len(buffers)):
+                assert not np.allclose(buffers[i], buffers[j]), \
+                    f"Waveforms at index {i} and {j} are identical"
+
+    def test_low_cutoff_reduces_amplitude(self):
+        """Very low cutoff should attenuate output compared to full-open."""
+        open_v  = SubtractiveVoice(note=60, velocity=127, patch={"cutoff": 20000.0, "env_amt": 0.0})
+        closed_v = SubtractiveVoice(note=60, velocity=127, patch={"cutoff": 80.0,   "env_amt": 0.0})
+        frames = 2048
+        open_rms  = np.sqrt(np.mean(open_v.render(frames) ** 2))
+        closed_rms = np.sqrt(np.mean(closed_v.render(frames) ** 2))
+        assert open_rms > closed_rms
+
+    def test_detune_shifts_frequency(self):
+        """Detune param should produce a different waveform than zero detune."""
+        v0 = SubtractiveVoice(note=60, velocity=100, patch={"detune": 0.0,  "cutoff": 20000.0})
+        v1 = SubtractiveVoice(note=60, velocity=100, patch={"detune": 50.0, "cutoff": 20000.0})
+        frames = 512
+        assert not np.allclose(v0.render(frames), v1.render(frames))
+
+    def test_biquad_coeffs_stability(self):
+        """Biquad coeffs should not blow up at edge cutoffs."""
+        for cutoff in (20.0, 1000.0, 20000.0):
+            coeffs = SubtractiveVoice._biquad_coeffs(cutoff, 0.5, 48000)
+            assert all(np.isfinite(c) for c in coeffs)
+
+
+# ── AudioEngine ───────────────────────────────────────────────────────────────
+
+
+class TestAudioEngine:
+    """Tests use the callback directly to avoid needing a real audio device."""
+
+    def _engine(self) -> AudioEngine:
+        """Return an AudioEngine without starting the sounddevice stream."""
+        return AudioEngine()
+
+    def test_start_stop(self):
+        """start/stop lifecycle — patches the real sounddevice stream."""
+        with patch("sounddevice.OutputStream") as mock_stream_cls:
+            mock_stream = MagicMock()
+            mock_stream.active = True
+            mock_stream_cls.return_value = mock_stream
+            engine = AudioEngine()
+            engine.start()
+            assert engine.is_running
+            engine.stop()
+            assert not engine.is_running
+
+    def test_double_start_safe(self):
+        with patch("sounddevice.OutputStream") as mock_stream_cls:
+            mock_stream = MagicMock()
+            mock_stream.active = True
+            mock_stream_cls.return_value = mock_stream
+            engine = AudioEngine()
+            engine.start()
+            engine.start()  # should be a no-op
+            assert engine.is_running
+            engine.stop()
+
+    def test_note_on_spawns_voice(self):
+        """After note_on + callback tick, a voice appears in the pool."""
+        engine = self._engine()
+        engine.register("test", SineVoice)
+        engine.note_on(60, 100, "test")
+        fake_buf = np.zeros((256, 2), dtype=np.float32)
+        engine._callback(fake_buf, 256, None, None)
+        assert len(engine._voices) == 1
+
+    def test_note_off_releases_voice(self):
+        """note_off causes the matching voice to enter release."""
+        engine = self._engine()
+        engine.register("test", SineVoice)
+        engine.note_on(60, 100, "test")
+        fake_buf = np.zeros((256, 2), dtype=np.float32)
+        engine._callback(fake_buf, 256, None, None)
+        assert len(engine._voices) == 1
+        engine.note_off(60, "test")
+        engine._callback(fake_buf, 256, None, None)
+        assert engine._voices[0]._released
+
+    def test_voice_stealing(self):
+        """When pool is full, oldest voice is stolen rather than note dropped."""
+        from audio.engine import MAX_VOICES
+        engine = self._engine()
+        engine.register("test", SineVoice)
+        for note in range(MAX_VOICES + 5):
+            engine.note_on(note % 128, 100, "test")
+        fake_buf = np.zeros((256, 2), dtype=np.float32)
+        engine._callback(fake_buf, 256, None, None)
+        # Voice stealing keeps exactly MAX_VOICES voices (oldest removed)
+        assert len(engine._voices) == MAX_VOICES
+
+    def test_unknown_track_ignored(self):
+        """note_on for an unregistered track should not crash."""
+        engine = self._engine()
+        engine.note_on(60, 100, "no_such_track")
+        fake_buf = np.zeros((256, 2), dtype=np.float32)
+        engine._callback(fake_buf, 256, None, None)
+        assert len(engine._voices) == 0
+
+
+# ── SynthDispatcher ───────────────────────────────────────────────────────────
+
+
+class TestSynthDispatcher:
+    """Tests for @synth_name commands via the command interface."""
+
+    def _make_chat(self):
+        from sequencer import ChatInterface
+        # autouse _mock_midi_port fixture in conftest already patches mido.open_output
+        return ChatInterface()
+
+    def _setup_track(self, ci, track_name: str = "bass", instrument: str = "sine"):
+        """Create a track with a given instrument via commands."""
+        ci.handle(f"mktrack {track_name} audio")
+        ci.handle(f"instrument {track_name} {instrument}")
+
+    def test_set_valid_param(self):
+        ci = self._make_chat()
+        self._setup_track(ci)
+        _, out = ci.handle("@sine set bass attack 0.1")
+        assert any("attack" in line for line in out)
+        assert ci.seq.tracks["bass"].patch.get("attack") == pytest.approx(0.1)
+
+    def test_set_invalid_param(self):
+        ci = self._make_chat()
+        self._setup_track(ci)
+        _, out = ci.handle("@sine set bass bogus 1.0")
+        assert any("Unknown param" in line for line in out)
+
+    def test_set_out_of_range(self):
+        ci = self._make_chat()
+        self._setup_track(ci)
+        _, out = ci.handle("@sine set bass attack 999")
+        assert any("Error" in line or "maximum" in line for line in out)
+
+    def test_set_wrong_instrument(self):
+        ci = self._make_chat()
+        self._setup_track(ci, instrument="sine")
+        # Try addressing track as if it were 'subtr'
+        _, out = ci.handle("@subtr set bass attack 0.1")
+        assert any("sine" in line or "not" in line for line in out)
+
+    def test_params_shows_all(self):
+        ci = self._make_chat()
+        self._setup_track(ci)
+        _, out = ci.handle("@sine params bass")
+        param_names = list(SineVoice.PARAMS.keys())
+        for name in param_names:
+            assert any(name in line for line in out), f"'{name}' not in params output"
+
+    def test_params_unknown_track(self):
+        ci = self._make_chat()
+        _, out = ci.handle("@sine params no_such_track")
+        assert any("not found" in line for line in out)
+
+    def test_preset_save_load(self, tmp_path, monkeypatch):
+        """Save a preset, modify patch, load preset, verify restored."""
+        import core.synth_dispatch as sd
+        monkeypatch.setattr(sd, "PRESETS_DIR", tmp_path)
+
+        ci = self._make_chat()
+        self._setup_track(ci)
+
+        # Set a non-default value
+        ci.handle("@sine set bass attack 0.5")
+        assert ci.seq.tracks["bass"].patch["attack"] == pytest.approx(0.5)
+
+        # Save preset
+        _, out = ci.handle("@sine preset bass save mypreset")
+        assert any("Saved" in line for line in out)
+
+        # Modify
+        ci.handle("@sine set bass attack 0.01")
+        assert ci.seq.tracks["bass"].patch["attack"] == pytest.approx(0.01)
+
+        # Load preset — should restore 0.5
+        _, out = ci.handle("@sine preset bass load mypreset")
+        assert any("Loaded" in line for line in out)
+        assert ci.seq.tracks["bass"].patch["attack"] == pytest.approx(0.5)
+
+    def test_preset_load_missing(self, tmp_path, monkeypatch):
+        import core.synth_dispatch as sd
+        monkeypatch.setattr(sd, "PRESETS_DIR", tmp_path)
+
+        ci = self._make_chat()
+        self._setup_track(ci)
+        _, out = ci.handle("@sine preset bass load ghost")
+        assert any("not found" in line for line in out)
+
+    def test_reset_restores_defaults(self):
+        ci = self._make_chat()
+        self._setup_track(ci)
+        ci.handle("@sine set bass attack 0.5 sustain 0.1")
+        ci.handle("@sine reset bass")
+        track = ci.seq.tracks["bass"]
+        assert track.patch["attack"] == pytest.approx(SineVoice.PARAMS["attack"].default)
+        assert track.patch["sustain"] == pytest.approx(SineVoice.PARAMS["sustain"].default)
+
+
+# ── Sampler voice ─────────────────────────────────────────────────────────────
+
+
+class TestSamplerVoice:
+    """Tests for SamplerVoice with a synthetic in-memory sample."""
+
+    def _make_voice(self, filepath: str, note: int = 60, **patch_overrides):
+        from audio.synths.sampler import SamplerVoice
+        SamplerVoice.clear_cache()
+        patch = {"file": filepath, **patch_overrides}
+        return SamplerVoice(note=note, velocity=100, patch=patch)
+
+    def _write_wav(self, path, sr: int = 48000, duration: float = 0.5):
+        """Write a simple sine wave WAV for testing."""
+        import soundfile as sf
+        t = np.linspace(0, duration, int(sr * duration), endpoint=False)
+        data = np.sin(2 * np.pi * 440.0 * t).astype(np.float32)
+        sf.write(str(path), data, sr)
+        return path
+
+    def test_renders_correct_shape(self, tmp_path):
+        f = self._write_wav(tmp_path / "test.wav")
+        v = self._make_voice(str(f))
+        buf = v.render(256)
+        assert buf.shape == (256, 2)
+        assert buf.dtype == np.float32
+
+    def test_renders_nonzero(self, tmp_path):
+        f = self._write_wav(tmp_path / "test.wav")
+        v = self._make_voice(str(f))
+        buf = v.render(256)
+        assert np.any(buf != 0.0)
+
+    def test_missing_file_renders_silence(self):
+        from audio.synths.sampler import SamplerVoice
+        SamplerVoice.clear_cache()
+        v = SamplerVoice(note=60, velocity=100, patch={"file": "/no/such/file.wav"})
+        buf = v.render(256)
+        assert buf.shape == (256, 2)
+        np.testing.assert_array_equal(buf, 0.0)
+
+    def test_empty_file_param_renders_silence(self):
+        from audio.synths.sampler import SamplerVoice
+        SamplerVoice.clear_cache()
+        v = SamplerVoice(note=60, velocity=100)
+        buf = v.render(256)
+        np.testing.assert_array_equal(buf, 0.0)
+
+    def test_cache_reuse(self, tmp_path):
+        """Second voice with same file should hit the cache."""
+        from audio.synths.sampler import SamplerVoice
+        f = self._write_wav(tmp_path / "test.wav")
+        SamplerVoice.clear_cache()
+        v1 = SamplerVoice(note=60, velocity=100, patch={"file": str(f)})
+        v2 = SamplerVoice(note=60, velocity=100, patch={"file": str(f)})
+        # Same underlying data array (identity, not just equality)
+        assert v1._data is v2._data
+
+    def test_goes_silent_after_playback(self, tmp_path):
+        """Without loop, voice becomes inactive after sample ends."""
+        f = self._write_wav(tmp_path / "test.wav", duration=0.01)
+        v = self._make_voice(str(f))
+        for _ in range(100):
+            v.render(256)
+            if v.is_done:
+                break
+        assert v.is_done
+
+    def test_loop_does_not_go_silent(self, tmp_path):
+        """With loop=on, voice should still be active after the sample would end."""
+        f = self._write_wav(tmp_path / "test.wav", duration=0.01)
+        v = self._make_voice(str(f), loop="on")
+        for _ in range(100):
+            v.render(256)
+        assert not v.is_done
+
+    def test_pitch_shift_up(self, tmp_path):
+        """Higher note → faster playhead increment → shorter effective duration."""
+        from audio.synths.sampler import SamplerVoice
+        f = self._write_wav(tmp_path / "test.wav", duration=0.5)
+        SamplerVoice.clear_cache()
+        v_c4  = SamplerVoice(note=60, velocity=100, patch={"file": str(f)})
+        SamplerVoice.clear_cache()
+        v_c5  = SamplerVoice(note=72, velocity=100, patch={"file": str(f)})
+        # C5 should have a larger phase increment than C4
+        assert v_c5._inc > v_c4._inc
+
+    def test_prime_warms_cache(self, tmp_path):
+        from audio.synths.sampler import SamplerVoice
+        f = self._write_wav(tmp_path / "test.wav")
+        SamplerVoice.clear_cache()
+        SamplerVoice.prime(str(f))
+        assert str(f) in SamplerVoice._cache
+
+    def test_release_fades_out(self, tmp_path):
+        """After release(), output should diminish."""
+        f = self._write_wav(tmp_path / "test.wav", duration=2.0)
+        v = self._make_voice(str(f), attack=0.0, release=0.1)
+        # Render a block without release
+        buf_before = v.render(256)
+        rms_before = np.sqrt(np.mean(buf_before ** 2))
+        v.release()
+        # Render several blocks into the release phase
+        for _ in range(20):
+            v.render(256)
+        buf_after = v.render(256)
+        rms_after = np.sqrt(np.mean(buf_after ** 2))
+        assert rms_after < rms_before
