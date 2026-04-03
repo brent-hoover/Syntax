@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 
-from core.constants import DRUM_MAP, _GM_DRUM_DEFAULTS
+from core.constants import _GM_DRUM_DEFAULTS, DRUM_MAP
 
 
 class Pattern:

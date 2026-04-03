@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Union
 
 VALID_OUTPUTS = {"midi", "audio", "both"}
 
@@ -52,7 +51,7 @@ class Track:
         }
 
     @classmethod
-    def from_dict(cls, d: dict) -> "Track":
+    def from_dict(cls, d: dict) -> Track:
         return cls(
             name=d["name"],
             output=d.get("output", "midi"),

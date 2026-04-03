@@ -8,14 +8,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 1. Avoid using `print` statements for debugging. Use logging instead.
 2. Keep functions short and focused on a single responsibility.
 3. Use descriptive variable and function names.
-4. Follow PEP 8 style guidelines for Python code.
+4. Follow the style guide in `STYLE.md` for naming, docstrings, and class structure.
 5. Write unit tests for all new features and bug fixes.
 6. Document your code with docstrings and comments where necessary.
 7. Use type hints for function parameters and return values.
 8. Avoid global variables and mutable default arguments.
 9. Use context managers for resource management (e.g., file handling).
 10. Handle exceptions gracefully and provide meaningful error messages.
-11. Always fix broken tests/linting error even if you think you didn't create them
+11. Always fix broken tests/linting errors even if you think you didn't create them.
 
 ## Project Overview
 
@@ -71,11 +71,45 @@ On macOS/Linux, a virtual MIDI port named "Chat Sequencer" is created automatica
 
 ## Architecture
 
+### Package structure
+
+```
+core/
+  constants.py      — NOTE_NAMES, DRUM_MAP, OCTAVE_PRESETS, SCALE_INTERVALS, etc.
+  helpers.py        — note_name_to_midi, midi_to_note_name, configure_logging, settings I/O
+  pattern.py        — Pattern class (step sequence data model)
+  tracks.py         — Track class (name, output, instrument, patch dict)
+  engine.py         — Sequencer (MIDI port, playback thread, _fire_notes routing)
+  interface.py      — CommandInterface (all commands, @-prefix dispatch, synth mode)
+  synth_dispatch.py — SynthDispatcher (handles @synth_name set/params/preset/reset)
+
+audio/
+  voice.py          — Voice base class (PARAMS dict, patch support, render() interface)
+  params.py         — Param dataclass (min, max, default, scale, unit, choices, validate())
+  engine.py         — AudioEngine (sounddevice stream, NoteEvent queue, voice pool)
+  registry.py       — VOICE_REGISTRY dict, register_voice(), get_voice()
+  synths/
+    sine.py         — SineVoice (sine oscillator + ADSR)
+    subtr.py        — SubtractiveVoice (oscillator → biquad filter → amp envelope)
+    sampler.py      — SamplerVoice (audio file playback with pitch shifting)
+
+sequencer.py        — shim: re-exports core.* + ChatInterface alias + CLI entry
+server.py           — FastAPI + WebSocket + AudioEngine startup/shutdown
+desktop.py          — pywebview wrapper
+ai.py               — ChatInterface class (AI via Claude API, tool-use)
+```
+
+### Track and Pattern relationship
+
+- **`Pattern`** — A named step sequence (notes, velocities, gates) on a MIDI channel. Patterns can be assigned to a Track via `assign <pattern> <track>`.
+- **`Track`** — Named output bus. Has `output` ("midi"|"audio"|"both"), `instrument` (voice name), and `patch` (current param values). Created with `mktrack <name> [output]`.
+- When a pattern fires, `_fire_notes` routes each note via the pattern's assigned track: MIDI goes to the port, audio goes to `AudioEngine.note_on()` with a copy of the track's `patch`.
+
 ### Core (`sequencer.py`)
 
 - **`Pattern`** — A named step sequence on a single MIDI channel. Steps hold `(note, velocity, gate_steps)` tuples. Serializable to/from dict for JSON save/load.
 - **`Sequencer`** — The playback engine. Opens a virtual MIDI port via `mido`, runs a timing thread that fires note_on/note_off messages. Has an event callback system (`add_listener`/`_notify`) for real-time state pushes and `get_state()` for snapshots.
-- **`ChatInterface`** — Command dispatcher. `handle(line)` returns `tuple[bool, list[str]]` (continue flag + output lines). Both CLI and web UI share this.
+- **`ChatInterface`** — Alias for `CommandInterface`. `handle(line)` returns `tuple[bool, list[str]]` (continue flag + output lines). Both CLI and web UI share this.
 
 ### Web UI (`server.py` + `static/`)
 
@@ -126,8 +160,36 @@ Client → Server: `{"type": "command", "line": "..."}`
 
 ## Command System
 
-The `handle()` method is a flat `if/elif` dispatcher. Commands: `play`, `stop`, `bpm`, `new`, `list`, `delete`, `mute`, `put`, `clear`, `show`, `euclid`, `arp`, `cc`, `pc`, `panic`, `ports`, `drums`, `save`, `load`, `help`, `quit`.
+The `handle()` method is a flat `if/elif` dispatcher. Commands: `play`, `stop`, `bpm`, `new`, `list`, `delete`, `mute`, `put`, `clear`, `show`, `euclid`, `arp`, `cc`, `pc`, `panic`, `ports`, `drums`, `save`, `load`, `help`, `quit`. Track commands: `mktrack`, `tracks`, `assign`, `output`, `instrument`.
 
 Step specifiers support: individual (`0,4,8`), ranges (`0-15`), and stride (`0-15:2`).
 
 Key helpers: `note_name_to_midi()`, `midi_to_note_name()`, `parse_note_list()`. `DRUM_MAP` maps names like "kick"→36, "snare"→38.
+
+### Audio / Synth commands
+
+Commands prefixed with `@` are routed to `SynthDispatcher`:
+
+```
+@<synth> set <track> <param> <value> [<param> <value> ...]
+@<synth> params <track>
+@<synth> reset <track>
+@<synth> preset <track> save|load|list [<name>]
+```
+
+Example: `@sine set bass attack 0.05 release 0.3`
+
+`synth <track>` enters synth mode (solos the track and starts playback). While in synth mode, `set`, `params`, `preset`, and `exit` work without the `@synth` prefix.
+
+### Adding a new Voice type
+
+1. Create `audio/synths/<name>.py` — subclass `Voice`, set `SYNTH_NAME`, declare `PARAMS`.
+2. Implement `render(frames) -> np.ndarray` — returns `(frames, 2)` float32 stereo array.
+3. Override `release()` if you need custom release behaviour (call `super().release()` or set `self._released = True`).
+4. Register in `audio/registry.py` inside `_register_builtins()`:
+   ```python
+   from audio.synths.<name> import MyVoice
+   register_voice("<name>", MyVoice)
+   ```
+
+Voice lifecycle: one `Voice` instance per sounding note, instantiated at note-on with a snapshot of the track's `patch`. `is_done` returning `True` removes the voice from the pool. The `render()` method must be non-blocking — no I/O, no locks, no Python allocations beyond pre-allocated buffers.

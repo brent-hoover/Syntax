@@ -10,13 +10,13 @@ in a future refactor.
 import sys
 
 from core.constants import (  # noqa: F401
+    _FLAT_TO_SHARP,
+    _GM_DRUM_DEFAULTS,
     CATEGORY_ORDER,
     DRUM_MAP,
     NOTE_NAMES,
     OCTAVE_PRESETS,
     SCALE_INTERVALS,
-    _GM_DRUM_DEFAULTS,
-    _FLAT_TO_SHARP,
 )
 from core.engine import Sequencer  # noqa: F401
 from core.helpers import (  # noqa: F401
@@ -30,10 +30,10 @@ from core.helpers import (  # noqa: F401
     parse_note_list,
 )
 from core.interface import (  # noqa: F401
+    _COMMAND_DETAILS,
     CommandDef,
     CommandInterface,
     Macro,
-    _COMMAND_DETAILS,
     _command_registry,
     command,
 )

@@ -262,7 +262,7 @@ Update `/Users/brent/Projects/personal/py-chat-midi/CLAUDE.md` to document:
 - The `@synth_name` command namespace
 - The synth mode (`synth <track>`) workflow
 
-### Priority 6 (lower): UI synth panel
+### Priority 6: UI synth panel
 
 The web UI (in `static/`) currently doesn't render the `synth_focus` event that
 is emitted when entering synth mode. The event payload is:

@@ -1,12 +1,12 @@
 """Core package — re-exports for convenience."""
 
 from core.constants import (
+    _GM_DRUM_DEFAULTS,
     CATEGORY_ORDER,
     DRUM_MAP,
     NOTE_NAMES,
     OCTAVE_PRESETS,
     SCALE_INTERVALS,
-    _GM_DRUM_DEFAULTS,
 )
 from core.engine import Sequencer
 from core.helpers import (
@@ -26,7 +26,7 @@ from core.interface import (
     _command_registry,
 )
 from core.pattern import Pattern, remap_drum_notes
-from core.tracks import Track, VALID_OUTPUTS
+from core.tracks import VALID_OUTPUTS, Track
 
 __all__ = [
     "CATEGORY_ORDER",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from pathlib import Path
@@ -22,7 +23,7 @@ class SynthDispatcher:
     Handles: set, params, reset, preset save/load/list.
     """
 
-    def __init__(self, sequencer: "Sequencer") -> None:
+    def __init__(self, sequencer: Sequencer) -> None:
         self._seq = sequencer
 
     def dispatch(self, synth_name: str, rest: str) -> list[str]:
@@ -54,7 +55,6 @@ class SynthDispatcher:
     def _resolve(self, synth_name: str, track_name: str) -> tuple | None:
         """Return (track, voice_class, params) or None on error (errors emitted)."""
         from audio.registry import get_voice
-        output = []
         track = self._seq.tracks.get(track_name)
         if track is None:
             return None, [f"  Track '{track_name}' not found"]
@@ -110,7 +110,6 @@ class SynthDispatcher:
         output = [f"  {synth_name} params for track '{track_name}':"]
         for name, param in params.items():
             current = track.patch.get(name, param.default)
-            label = param.label or name
             rng = ""
             if param.choices:
                 rng = f"[{' | '.join(param.choices)}]"
@@ -174,10 +173,8 @@ class SynthDispatcher:
             # Validate each value against the param schema
             for k, v in data.items():
                 if k in params:
-                    try:
+                    with contextlib.suppress(ValueError):
                         data[k] = params[k].validate(str(v))
-                    except ValueError:
-                        pass  # keep raw value if validation fails
             track.patch = data
             self._seq._notify({"type": "ui", "synth_patch": track_name,
                                 "patch": dict(track.patch)})

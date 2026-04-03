@@ -5,7 +5,7 @@ import logging
 import re
 from pathlib import Path
 
-from core.constants import DRUM_MAP, NOTE_NAMES, _FLAT_TO_SHARP
+from core.constants import _FLAT_TO_SHARP, DRUM_MAP, NOTE_NAMES
 
 MACROS_DIR = Path(__file__).parent.parent / "macros"
 SETTINGS_FILE = Path(__file__).parent.parent / "settings.json"
