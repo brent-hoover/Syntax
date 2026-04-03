@@ -10,24 +10,22 @@ from pathlib import Path
 import mido
 
 from core.constants import (
+    _GM_DRUM_DEFAULTS,
     CATEGORY_ORDER,
     DRUM_MAP,
     OCTAVE_PRESETS,
-    SCALE_INTERVALS,
-    _GM_DRUM_DEFAULTS,
 )
 from core.engine import Sequencer
 from core.helpers import (
     MACROS_DIR,
-    SETTINGS_FILE,
     _load_settings,
     _save_settings,
     midi_to_note_name,
     note_name_to_midi,
     parse_note_list,
 )
-from core.pattern import Pattern, remap_drum_notes
-from core.tracks import Track, VALID_OUTPUTS
+from core.pattern import Pattern
+from core.tracks import VALID_OUTPUTS, Track
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +75,10 @@ def command(name: str, category: str, description: str, usage: str = "",
     return decorator
 
 _COMMAND_DETAILS: dict[str, str] = {
-    "put": "Set notes at steps.\nUsage: put <pattern> <steps> <notes> [velocity] [gate]\nSteps: 0,4,8 | 0-15 | 0-15:2\nNotes: C3 | kick | 60 | C3,E3,G3",
+    "put": (
+        "Set notes at steps.\nUsage: put <pattern> <steps> <notes> [velocity] [gate]"
+        "\nSteps: 0,4,8 | 0-15 | 0-15:2\nNotes: C3 | kick | 60 | C3,E3,G3"
+    ),
     "euclid": "Euclidean rhythm.\nUsage: euclid <pattern> <hits> [notes] [vel]",
     "arp": "Arpeggiator.\nUsage: arp <pattern> <notes> <up|down|updown|random>",
     "clear": "Clear pattern steps.\nUsage: clear <pattern> [steps] [note]",
@@ -90,7 +91,10 @@ _COMMAND_DETAILS: dict[str, str] = {
     "mute": "Toggle mute.\nUsage: mute <pattern> [note]",
     "solo": "Solo pattern or note.\nUsage: solo <pattern> [note]",
     "volume": "Adjust velocity.\nUsage: volume <pattern> <+/-N or N%>\nAlias: vol",
-    "macro": "Reusable command sequences.\nUsage: macro <def|list|show|delete|global|local|edit> ...",
+    "macro": (
+        "Reusable command sequences."
+        "\nUsage: macro <def|list|show|delete|global|local|edit> ..."
+    ),
     "save": "Save session.\nUsage: save [filename]",
     "load": "Load session.\nUsage: load <filename>",
     "history": "Command history.\nUsage: history <view|delete|copy|paste> [args]",
@@ -123,6 +127,11 @@ class CommandInterface:
         self._clipboard: list[str] = []
         self._max_undo: int = 100
         self._synth_context: tuple[str, str] | None = None
+        # Reentrant lock: guards shared mutable state (history, undo/redo stacks,
+        # patterns, tracks) against concurrent calls from the WebSocket thread pool
+        # and the AI endpoint. RLock allows the same thread to reacquire it
+        # (needed for _run_macro → handle() recursive calls).
+        self._lock = threading.RLock()
         from core.synth_dispatch import SynthDispatcher
         self._synth_dispatcher = SynthDispatcher(self.seq)
 
@@ -332,7 +341,10 @@ class CommandInterface:
             return
         pat = self.seq.patterns[pat_name]
         if len(parts) == 1:
-            already = all(p.muted for n, p in self.seq.patterns.items() if n != pat_name) and not pat.muted
+            already = (
+                all(p.muted for _n, p in self.seq.patterns.items() if _n != pat_name)
+                and not pat.muted
+            )
             if already:
                 for p in self.seq.patterns.values():
                     p.muted = False
@@ -753,7 +765,9 @@ class CommandInterface:
              usage="octave <element|yamaha|ableton>", hint_args=["<preset>"])
     def cmd_octave(self, args: str) -> None:
         if not args:
-            preset = next((k for k, v in OCTAVE_PRESETS.items() if v == self.seq.octave_offset), "custom")
+            preset = next(
+                (k for k, v in OCTAVE_PRESETS.items() if v == self.seq.octave_offset), "custom"
+            )
             self._emit(f"  Current: {preset} (offset {self.seq.octave_offset})")
             self._emit("  Presets: " + ", ".join(OCTAVE_PRESETS.keys()))
             return
@@ -881,11 +895,13 @@ class CommandInterface:
             self._emit(f"  Track '{track_name}' not found")
             return
         if not track.instrument:
-            self._emit(f"  Track '{track_name}' has no instrument. Use: instrument {track_name} <voice>")
+            self._emit(
+                f"  Track '{track_name}' has no instrument. Use: instrument {track_name} <voice>"
+            )
             return
         self._synth_context = (track_name, track.instrument)
         # Solo patterns on this track and start playback
-        for n, p in self.seq.patterns.items():
+        for _n, p in self.seq.patterns.items():
             p.muted = p.track != track_name
         if not self.seq.playing:
             self.seq.play()
@@ -956,8 +972,8 @@ class CommandInterface:
         if not path.exists():
             self._emit(f"  File not found: {filepath}")
             return
-        commands = [l.strip() for l in path.read_text().splitlines()
-                    if l.strip() and not l.strip().startswith("#")]
+        commands = [line.strip() for line in path.read_text().splitlines()
+                    if line.strip() and not line.strip().startswith("#")]
         if not commands:
             self._emit(f"  No commands found in {filepath}")
             return
@@ -1135,7 +1151,10 @@ class CommandInterface:
             return
         name = parts[0].lower()
         try:
-            new_note = int(parts[1]) if parts[1].isdigit() else note_name_to_midi(parts[1], self.seq.octave_offset)
+            new_note = (
+                int(parts[1]) if parts[1].isdigit()
+                else note_name_to_midi(parts[1], self.seq.octave_offset)
+            )
         except ValueError as e:
             self._emit(f"  Error: {e}")
             return
@@ -1206,7 +1225,9 @@ class CommandInterface:
                 macro.scope = "project"
                 self._macros[name] = macro
         self.seq.sync_audio()
-        self._emit(f"  ✓ Loaded from {path} ({len(self.seq.patterns)} patterns, {self.seq.bpm} BPM)")
+        self._emit(
+            f"  ✓ Loaded from {path} ({len(self.seq.patterns)} patterns, {self.seq.bpm} BPM)"
+        )
 
     @command("run", "other", "run a command script",
              usage="run <file>", hint_args=["<file.txt>"])
@@ -1286,7 +1307,8 @@ class CommandInterface:
              usage="explain <command>", hint_args=["<command>"])
     def cmd_explain(self, args: str) -> None:
         if not args:
-            self._emit(f"  Usage: explain <command>  Available: {', '.join(sorted(_COMMAND_DETAILS.keys()))}")
+            available = ", ".join(sorted(_COMMAND_DETAILS.keys()))
+            self._emit(f"  Usage: explain <command>  Available: {available}")
             return
         cmd_def = self._commands.get(args.strip().lower())
         if not cmd_def:
@@ -1359,6 +1381,10 @@ class CommandInterface:
     # ── Dispatcher ────────────────────────────────────────────────────────
 
     def handle(self, line: str) -> tuple[bool, list[str]]:
+        with self._lock:
+            return self._handle_locked(line)
+
+    def _handle_locked(self, line: str) -> tuple[bool, list[str]]:
         self._output = []
         line = line.strip()
         if not line:

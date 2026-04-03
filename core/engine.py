@@ -30,6 +30,10 @@ class Sequencer:
         self.octave_offset: int = settings.get("octave_offset", 0)
         self.active_notes: list[tuple[int, int, float]] = []  # (note, channel, off_time)
         self.audio_active_notes: list[tuple[int, str, float]] = []  # (note, track_name, off_time)
+        # Protects active_notes and audio_active_notes — accessed from both the
+        # playback thread (_run / _fire_notes / swing Timer threads) and the
+        # main thread (_all_notes_off via stop()).
+        self._notes_lock = threading.Lock()
 
         try:
             self.port = mido.open_output(port_name, virtual=True)
@@ -87,16 +91,18 @@ class Sequencer:
             if note in pat.muted_notes:
                 continue
 
+            off_time = now + self.step_duration * gate * 0.9
+
             if send_midi:
                 msg = mido.Message("note_on", note=note, channel=pat.channel, velocity=vel)
                 self._send(msg)
-                off_time = now + self.step_duration * gate * 0.9
-                self.active_notes.append((note, pat.channel, off_time))
+                with self._notes_lock:
+                    self.active_notes.append((note, pat.channel, off_time))
 
             if send_audio:
-                off_time = now + self.step_duration * gate * 0.9
                 self.audio.note_on(note, vel, track.instrument, patch=dict(track.patch))
-                self.audio_active_notes.append((note, track.instrument, off_time))
+                with self._notes_lock:
+                    self.audio_active_notes.append((note, track.instrument, off_time))
 
             note_name = midi_to_note_name(note, self.octave_offset)
             fired.append(
@@ -157,14 +163,18 @@ class Sequencer:
         return max(0, min(127, round(prev_v + (next_v - prev_v) * t)))
 
     def _all_notes_off(self) -> None:
-        for note, ch, _off_time in self.active_notes:
+        with self._notes_lock:
+            midi_notes = list(self.active_notes)
+            audio_notes = list(self.audio_active_notes)
+            self.active_notes.clear()
+            self.audio_active_notes.clear()
+        for note, ch, _t in midi_notes:
             self._send(mido.Message("note_off", note=note, channel=ch, velocity=0))
         for ch in range(16):
             self._send(mido.Message("control_change", channel=ch, control=123, value=0))
         if self.audio is not None:
-            for note, track_name, _off_time in self.audio_active_notes:
+            for note, track_name, _t in audio_notes:
                 self.audio.note_off(note, track_name)
-        self.audio_active_notes.clear()
 
     def _kill_thread(self) -> None:
         self._stop_event.set()
@@ -181,22 +191,18 @@ class Sequencer:
                 if _debug:
                     logger.debug("step %d", self.current_step)
 
-                still_active = []
-                for note, ch, off_time in self.active_notes:
-                    if now >= off_time:
-                        self._send(mido.Message("note_off", note=note, channel=ch, velocity=0))
-                    else:
-                        still_active.append((note, ch, off_time))
-                self.active_notes = still_active
-
+                with self._notes_lock:
+                    midi_expired = [(n, ch) for n, ch, t in self.active_notes if now >= t]
+                    self.active_notes = [(n, ch, t) for n, ch, t in self.active_notes if now < t]
+                    audio_expired = [(n, tn) for n, tn, t in self.audio_active_notes if now >= t]
+                    self.audio_active_notes = [
+                        (n, tn, t) for n, tn, t in self.audio_active_notes if now < t
+                    ]
+                for note, ch in midi_expired:
+                    self._send(mido.Message("note_off", note=note, channel=ch, velocity=0))
                 if self.audio is not None:
-                    audio_still_active = []
-                    for note, track_name, off_time in self.audio_active_notes:
-                        if now >= off_time:
-                            self.audio.note_off(note, track_name)
-                        else:
-                            audio_still_active.append((note, track_name, off_time))
-                    self.audio_active_notes = audio_still_active
+                    for note, track_name in audio_expired:
+                        self.audio.note_off(note, track_name)
 
                 if self._stop_event.is_set():
                     break
@@ -285,9 +291,7 @@ class Sequencer:
         logger.info("Stopping playback")
         self.playing = False
         self._kill_thread()
-        self._all_notes_off()
-        self.active_notes.clear()
-        self.audio_active_notes.clear()
+        self._all_notes_off()  # clears active_notes and audio_active_notes
         self._notify({"type": "transport", "playing": False, "bpm": self.bpm})
         return "⏹ Stopped"
 
