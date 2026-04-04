@@ -10,7 +10,9 @@
       "mcp__plugin_context7_context7__query-docs",
       "Bash(npx eslint:*)",
       "Bash(npx stylelint:*)",
-      "Bash(npx prettier:*)"
+      "Bash(npx prettier:*)",
+      "Bash(git add:*)",
+      "Bash(git commit -m ':*)"
     ]
   }
 }

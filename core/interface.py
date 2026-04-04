@@ -127,6 +127,8 @@ class CommandInterface:
         self._clipboard: list[str] = []
         self._max_undo: int = 100
         self._synth_context: tuple[str, str] | None = None
+        self._mode: str = "pattern"
+        self._rack_track: str | None = None
         # Reentrant lock: guards shared mutable state (history, undo/redo stacks,
         # patterns, tracks) against concurrent calls from the WebSocket thread pool
         # and the AI endpoint. RLock allows the same thread to reacquire it
@@ -1357,6 +1359,17 @@ class CommandInterface:
                 self._emit(f"    {usage:36s} {desc}")
         self._emit("")
 
+    @command("view", "other", "switch active view",
+             usage="view pattern|arranger|rack")
+    def cmd_view(self, args: str) -> None:
+        mode = args.strip().lower()
+        if mode not in ("pattern", "arranger", "rack"):
+            self._emit("  Usage: view pattern|arranger|rack")
+            return
+        self._mode = mode
+        self.seq._notify({"type": "mode", "mode": mode})
+        self._emit(f"  ✓ View → {mode}")
+
     @command("reset", "other", "clear everything and start fresh")
     def cmd_reset(self, args: str) -> None:
         if self.seq.playing:
@@ -1369,14 +1382,245 @@ class CommandInterface:
         self._clipboard.clear()
         self._next_id = 1
         self._synth_context = None
+        self._mode = "pattern"
+        self._rack_track = None
         self._macros = {n: m for n, m in self._macros.items() if m.scope == "global"}
         self._emit("  ✓ Reset — all patterns, tracks, history, and project macros cleared")
+
+    @command("clip", "arranger", "edit clip property",
+             usage="clip <track> <bar> <prop> <value>")
+    def cmd_clip(self, args: str) -> None:
+        """Edit a clip property (vol, pan, start, end, sig)."""
+        if self._mode != "arranger":
+            self._emit("  'clip' is an Arranger mode command. Type 'view arranger' first.")
+            return
+        parts = args.split()
+        if len(parts) < 4:
+            self._emit("  Usage: clip <track> <bar> <prop> <value>")
+            return
+        track, bar_str, prop, value = parts[0], parts[1], parts[2], parts[3]
+        if not bar_str.isdigit():
+            self._emit(f"  Invalid bar number: {bar_str}")
+            return
+        bar = int(bar_str)
+        measure_clips = self.seq.arrangement.clips.get(bar, {})
+        clip = measure_clips.get(track)
+        if clip is None:
+            self._emit(f"  No clip at {track} bar {bar}")
+            return
+        if prop == "vol":
+            clip.volume = max(0.0, min(2.0, float(value)))
+        elif prop == "pan":
+            clip.pan = max(-1.0, min(1.0, float(value)))
+        elif prop == "start":
+            clip.start = max(0, int(value))
+        elif prop == "end":
+            clip.end = max(0, int(value))
+        elif prop == "sig":
+            clip.time_sig = value
+        else:
+            self._emit(f"  Unknown clip property: {prop}. Valid: vol, pan, start, end, sig")
+            return
+        self._emit(f"  \u2713 {track} bar {bar} {prop} \u2192 {value}")
+
+    @command("loop", "arranger", "set arrangement loop bracket",
+             usage="loop <start-bar> <end-bar>")
+    def cmd_loop(self, args: str) -> None:
+        """Set the arrangement loop start/end bars."""
+        if self._mode != "arranger":
+            self._emit("  'loop' is an Arranger mode command. Type 'view arranger' first.")
+            return
+        parts = args.split()
+        if len(parts) < 2:
+            self._emit("  Usage: loop <start-bar> <end-bar>")
+            return
+        if not parts[0].isdigit() or not parts[1].isdigit():
+            self._emit("  Bar numbers must be integers")
+            return
+        start, end = int(parts[0]), int(parts[1])
+        self.seq.arrangement.loop_start = start
+        self.seq.arrangement.loop_end = end
+        self.seq._notify({"type": "ui", "loop_start": start, "loop_end": end})
+        self._emit(f"  \u2713 Loop: bars {start}\u2013{end}")
+
+    @command("goto", "arranger", "scroll arranger to bar",
+             usage="goto <bar>")
+    def cmd_goto(self, args: str) -> None:
+        """Scroll the arranger viewport to a specific bar."""
+        if self._mode != "arranger":
+            self._emit("  'goto' is an Arranger mode command. Type 'view arranger' first.")
+            return
+        bar_str = args.strip()
+        if not bar_str.isdigit():
+            self._emit("  Usage: goto <bar>")
+            return
+        bar = int(bar_str)
+        self.seq._notify({"type": "ui", "arranger_goto": bar})
+        self._emit(f"  \u2713 Scrolled to bar {bar}")
+
+    @command("fork", "patterns", "duplicate pattern under new name",
+             usage="fork <pattern> as <name>")
+    def cmd_fork(self, args: str) -> None:
+        """Duplicate a pattern and store it under a new name."""
+        parts = args.split()
+        # Support "fork <pattern> as <name>" and "fork <pattern> <name>"
+        if len(parts) == 3 and parts[1].lower() == "as":
+            source, target = parts[0], parts[2]
+        elif len(parts) == 2:
+            source, target = parts[0], parts[1]
+        else:
+            self._emit("  Usage: fork <pattern> as <name>")
+            return
+        if source not in self.seq.patterns:
+            self._emit(f"  Pattern '{source}' not found")
+            return
+        if target in self.seq.patterns:
+            self._emit(f"  Pattern '{target}' already exists")
+            return
+        original = self.seq.patterns[source]
+        self.seq.patterns[target] = Pattern.from_dict(original.to_dict())
+        self.seq.patterns[target].name = target
+        self._emit(f"  \u2713 Forked '{source}' \u2192 '{target}'")
 
     @command("quit", "other", "shutdown")
     def cmd_quit(self, args: str) -> None:
         self.seq.close()
         self._emit("Bye!")
         return False
+
+    # ── Modal dispatch helpers ───────────────────────────────────────────
+
+    def _handle_rack(self, cmd: str, args: str) -> bool:
+        """Handle commands that have Rack-mode overrides.
+
+        Returns True if the command was consumed, False to fall through.
+        """
+        if self._rack_track is None:
+            # No track selected — only 'focus' makes sense without context
+            if cmd == "focus":
+                self._rack_track = args.strip()
+                self._emit(f"  ✓ Rack focus → {self._rack_track}")
+                self.seq._notify({"type": "rack_focus", "track": self._rack_track})
+                return True
+            return False  # fall through to pattern-mode for unselected rack
+
+        track = self._rack_track
+
+        if cmd in ("set", "params", "preset", "reset"):
+            # Shorthand: route to @<track> dispatcher
+            self._output.extend(
+                self._synth_dispatcher.dispatch(track, f"{cmd} {args}".strip())
+            )
+            return True
+        if cmd == "focus":
+            self._rack_track = args.strip()
+            self._emit(f"  ✓ Rack focus → {self._rack_track}")
+            self.seq._notify({"type": "rack_focus", "track": self._rack_track})
+            return True
+        if cmd == "show":
+            self.seq._notify({"type": "ui", "rack_show": args.strip()})
+            return True
+        if cmd == "hide":
+            self.seq._notify({"type": "ui", "rack_hide": args.strip()})
+            return True
+        return False
+
+    def _handle_arranger(self, cmd: str, args: str) -> bool:
+        """Handle commands that have Arranger-mode overrides.
+
+        Returns True if the command was consumed, False to fall through.
+        """
+        from core.arrangement import Clip
+
+        if cmd == "put":
+            parts = args.split()
+            if len(parts) < 3:
+                self._emit("  Usage: put <track> <bars> <pattern>")
+                return True
+            track, bars_str, pattern_name = parts[0], parts[1], parts[2]
+            if track not in self.seq.tracks:
+                self._emit(f"  Track '{track}' not found")
+                return True
+            if pattern_name not in self.seq.patterns:
+                self._emit(f"  Pattern '{pattern_name}' not found")
+                return True
+            bars = self._parse_bars(bars_str)
+            for bar in bars:
+                self.seq.arrangement.set_clip(bar, track, Clip(pattern=pattern_name))
+            self._emit(f"  \u2713 {pattern_name} \u2192 {track} bars {bars_str}")
+            return True
+
+        if cmd == "clear":
+            parts = args.split()
+            if len(parts) < 2:
+                self._emit("  Usage: clear <track> <bars|all>")
+                return True
+            track, bars_str = parts[0], parts[1]
+            if track not in self.seq.tracks:
+                self._emit(f"  Track '{track}' not found")
+                return True
+            if bars_str == "all":
+                cleared = 0
+                for measure in list(self.seq.arrangement.clips.keys()):
+                    if track in self.seq.arrangement.clips.get(measure, {}):
+                        self.seq.arrangement.clear_clip(measure, track)
+                        cleared += 1
+                self._emit(f"  \u2713 Cleared {cleared} clips from {track}")
+            else:
+                bars = self._parse_bars(bars_str)
+                for bar in bars:
+                    self.seq.arrangement.clear_clip(bar, track)
+                self._emit(f"  \u2713 Cleared {track} bars {bars_str}")
+            return True
+
+        if cmd == "mute":
+            parts = args.split()
+            if len(parts) < 2:
+                self._emit("  Usage: mute <track> <bars>")
+                return True
+            track, bars_str = parts[0], parts[1]
+            if track not in self.seq.tracks:
+                self._emit(f"  Track '{track}' not found")
+                return True
+            bars = self._parse_bars(bars_str)
+            toggled = 0
+            for bar in bars:
+                measure_clips = self.seq.arrangement.clips.get(bar, {})
+                clip = measure_clips.get(track)
+                if clip:
+                    clip.muted = not clip.muted
+                    toggled += 1
+            self._emit(f"  \u2713 Toggled mute on {toggled} clip(s) in {track}")
+            return True
+
+        if cmd == "show":
+            self.seq._notify({"type": "ui", "arranger_show": args.strip()})
+            return True
+
+        if cmd == "hide":
+            self.seq._notify({"type": "ui", "arranger_hide": args.strip()})
+            return True
+
+        if cmd == "focus":
+            self.seq._notify({"type": "ui", "arranger_goto": int(args.strip())})
+            return True
+
+        return False
+
+    def _parse_bars(self, text: str) -> list[int]:
+        """Parse bar specifier (same syntax as parse_steps but no max)."""
+        bars: list[int] = []
+        for part in text.split(","):
+            part = part.strip()
+            if "-" in part:
+                m = re.match(r"(\d+)-(\d+)(?::(\d+))?", part)
+                if m:
+                    start, end = int(m.group(1)), int(m.group(2))
+                    stride = int(m.group(3)) if m.group(3) else 1
+                    bars.extend(range(start, end + 1, stride))
+            elif part.isdigit():
+                bars.append(int(part))
+        return bars
 
     # ── Dispatcher ────────────────────────────────────────────────────────
 
@@ -1390,11 +1634,11 @@ class CommandInterface:
         if not line:
             return True, []
 
-        # ── @ prefix: synth namespace commands ───────────────────────────
+        # ── @ prefix: track-first synth commands ─────────────────────────
         if line.startswith("@"):
             token, _, rest = line[1:].partition(" ")
-            synth_name = token.lower()
-            self._output.extend(self._synth_dispatcher.dispatch(synth_name, rest.strip()))
+            track_name = token.lower()
+            self._output.extend(self._synth_dispatcher.dispatch(track_name, rest.strip()))
             self._notify_state()
             return True, self._output
 
@@ -1406,11 +1650,30 @@ class CommandInterface:
         # In synth mode, bare commands route to the active synth dispatcher
         SYNTH_MODE_CMDS = {"set", "params", "preset", "reset"}
         if self._synth_context and cmd in SYNTH_MODE_CMDS:
-            track_name, synth_name = self._synth_context
-            full_args = f"{cmd} {track_name} {args}".strip()
-            self._output.extend(self._synth_dispatcher.dispatch(synth_name, full_args))
+            track_name, _synth_name = self._synth_context
+            self._output.extend(
+                self._synth_dispatcher.dispatch(track_name, f"{cmd} {args}".strip())
+            )
             self._notify_state()
             return True, self._output
+
+        # ── Modal re-routing ─────────────────────────────────────────────
+        # Commands whose meaning depends on self._mode.
+        _MODAL = {"put", "clear", "mute", "show", "hide", "set",
+                  "params", "preset", "reset", "focus"}
+        if cmd in _MODAL:
+            if self._mode == "arranger":
+                handled = self._handle_arranger(cmd, args)
+                if handled:
+                    self._notify_state()
+                    return True, self._output
+                # fall through to pattern behaviour
+            elif self._mode == "rack":
+                handled = self._handle_rack(cmd, args)
+                if handled:
+                    self._notify_state()
+                    return True, self._output
+                # fall through for unimplemented rack commands
 
         logger.debug("cmd: %s %s", cmd, args)
 

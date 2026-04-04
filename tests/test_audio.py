@@ -268,7 +268,7 @@ class TestAudioEngine:
 
 
 class TestSynthDispatcher:
-    """Tests for @synth_name commands via the command interface."""
+    """Tests for @<track> commands via the command interface."""
 
     def _make_chat(self):
         from sequencer import ChatInterface
@@ -283,40 +283,49 @@ class TestSynthDispatcher:
     def test_set_valid_param(self):
         ci = self._make_chat()
         self._setup_track(ci)
-        _, out = ci.handle("@sine set bass attack 0.1")
+        _, out = ci.handle("@bass set attack 0.1")
         assert any("attack" in line for line in out)
         assert ci.seq.tracks["bass"].patch.get("attack") == pytest.approx(0.1)
 
     def test_set_invalid_param(self):
         ci = self._make_chat()
         self._setup_track(ci)
-        _, out = ci.handle("@sine set bass bogus 1.0")
+        _, out = ci.handle("@bass set bogus 1.0")
         assert any("Unknown param" in line for line in out)
 
     def test_set_out_of_range(self):
         ci = self._make_chat()
         self._setup_track(ci)
-        _, out = ci.handle("@sine set bass attack 999")
+        _, out = ci.handle("@bass set attack 999")
         assert any("Error" in line or "maximum" in line for line in out)
 
-    def test_set_wrong_instrument(self):
+    def test_old_synth_prefix_fails(self):
+        """Old @<synth> syntax should fail — 'sine' is not a track name."""
         ci = self._make_chat()
         self._setup_track(ci, instrument="sine")
-        # Try addressing track as if it were 'subtr'
-        _, out = ci.handle("@subtr set bass attack 0.1")
-        assert any("sine" in line or "not" in line for line in out)
+        _, out = ci.handle("@sine set bass attack 0.1")
+        # 'sine' is not a track, so it should error (not found or usage)
+        assert not any("✓" in line for line in out)
+        assert any("not found" in line or "Usage" in line for line in out)
+
+    def test_track_first_syntax(self):
+        """@<track> set <param> <value> should work (track-first)."""
+        ci = self._make_chat()
+        self._setup_track(ci)
+        _, out = ci.handle("@bass set attack 0.05")
+        assert any("attack" in line and "0.05" in line for line in out)
 
     def test_params_shows_all(self):
         ci = self._make_chat()
         self._setup_track(ci)
-        _, out = ci.handle("@sine params bass")
+        _, out = ci.handle("@bass params")
         param_names = list(SineVoice.PARAMS.keys())
         for name in param_names:
             assert any(name in line for line in out), f"'{name}' not in params output"
 
     def test_params_unknown_track(self):
         ci = self._make_chat()
-        _, out = ci.handle("@sine params no_such_track")
+        _, out = ci.handle("@no_such_track params")
         assert any("not found" in line for line in out)
 
     def test_preset_save_load(self, tmp_path, monkeypatch):
@@ -328,19 +337,19 @@ class TestSynthDispatcher:
         self._setup_track(ci)
 
         # Set a non-default value
-        ci.handle("@sine set bass attack 0.5")
+        ci.handle("@bass set attack 0.5")
         assert ci.seq.tracks["bass"].patch["attack"] == pytest.approx(0.5)
 
         # Save preset
-        _, out = ci.handle("@sine preset bass save mypreset")
+        _, out = ci.handle("@bass preset save mypreset")
         assert any("Saved" in line for line in out)
 
         # Modify
-        ci.handle("@sine set bass attack 0.01")
+        ci.handle("@bass set attack 0.01")
         assert ci.seq.tracks["bass"].patch["attack"] == pytest.approx(0.01)
 
         # Load preset — should restore 0.5
-        _, out = ci.handle("@sine preset bass load mypreset")
+        _, out = ci.handle("@bass preset load mypreset")
         assert any("Loaded" in line for line in out)
         assert ci.seq.tracks["bass"].patch["attack"] == pytest.approx(0.5)
 
@@ -350,17 +359,113 @@ class TestSynthDispatcher:
 
         ci = self._make_chat()
         self._setup_track(ci)
-        _, out = ci.handle("@sine preset bass load ghost")
+        _, out = ci.handle("@bass preset load ghost")
         assert any("not found" in line for line in out)
 
     def test_reset_restores_defaults(self):
         ci = self._make_chat()
         self._setup_track(ci)
-        ci.handle("@sine set bass attack 0.5 sustain 0.1")
-        ci.handle("@sine reset bass")
+        ci.handle("@bass set attack 0.5 sustain 0.1")
+        ci.handle("@bass reset")
         track = ci.seq.tracks["bass"]
         assert track.patch["attack"] == pytest.approx(SineVoice.PARAMS["attack"].default)
         assert track.patch["sustain"] == pytest.approx(SineVoice.PARAMS["sustain"].default)
+
+
+# ── Modal Command System ─────────────────────────────────────────────────────
+
+
+class TestViewCommand:
+    """Tests for the view command and modal routing."""
+
+    def _make_chat(self):
+        from sequencer import ChatInterface
+        return ChatInterface()
+
+    def _setup_track(self, ci, track_name: str = "bass", instrument: str = "sine"):
+        ci.handle(f"mktrack {track_name} audio")
+        ci.handle(f"instrument {track_name} {instrument}")
+
+    def test_view_sets_mode(self):
+        ci = self._make_chat()
+        _, out = ci.handle("view rack")
+        assert ci._mode == "rack"
+        assert any("rack" in line for line in out)
+
+    def test_view_pattern(self):
+        ci = self._make_chat()
+        ci._mode = "rack"
+        _, out = ci.handle("view pattern")
+        assert ci._mode == "pattern"
+
+    def test_view_arranger(self):
+        ci = self._make_chat()
+        _, out = ci.handle("view arranger")
+        assert ci._mode == "arranger"
+
+    def test_view_invalid(self):
+        ci = self._make_chat()
+        _, out = ci.handle("view bogus")
+        assert any("Usage" in line for line in out)
+        assert ci._mode == "pattern"  # unchanged
+
+    def test_rack_mode_set_routes_to_synth(self):
+        """In rack mode with a track focused, bare 'set' routes to synth dispatcher."""
+        ci = self._make_chat()
+        self._setup_track(ci)
+        ci._mode = "rack"
+        ci._rack_track = "bass"
+        _, out = ci.handle("set attack 0.05")
+        assert any("attack" in line for line in out)
+        assert ci.seq.tracks["bass"].patch.get("attack") == pytest.approx(0.05)
+
+    def test_rack_mode_params_routes_to_synth(self):
+        ci = self._make_chat()
+        self._setup_track(ci)
+        ci._mode = "rack"
+        ci._rack_track = "bass"
+        _, out = ci.handle("params")
+        param_names = list(SineVoice.PARAMS.keys())
+        for name in param_names:
+            assert any(name in line for line in out), f"'{name}' not in params output"
+
+    def test_rack_mode_focus_sets_track(self):
+        ci = self._make_chat()
+        ci._mode = "rack"
+        _, out = ci.handle("focus bass")
+        assert ci._rack_track == "bass"
+        assert any("focus" in line.lower() for line in out)
+
+    def test_rack_mode_no_track_falls_through(self):
+        """Without a rack track selected, non-focus commands fall through to pattern mode."""
+        ci = self._make_chat()
+        ci._mode = "rack"
+        ci._rack_track = None
+        # 'set' without rack_track should fall through (and likely error in pattern mode)
+        _, out = ci.handle("set attack 0.05")
+        # Should not route to synth dispatcher — should hit normal dispatch
+        assert not any("attack" in line and "✓" in line for line in out)
+
+    def test_reset_clears_mode(self):
+        """The global 'reset' command should clear mode and rack_track."""
+        ci = self._make_chat()
+        ci._mode = "pattern"  # reset is only global in pattern mode
+        ci.handle("reset")
+        assert ci._mode == "pattern"
+        assert ci._rack_track is None
+
+    def test_rack_reset_routes_to_synth(self):
+        """In rack mode, 'reset' resets synth params, not the session."""
+        ci = self._make_chat()
+        self._setup_track(ci)
+        ci._mode = "rack"
+        ci._rack_track = "bass"
+        ci.handle("@bass set attack 0.5")
+        _, out = ci.handle("reset")
+        assert any("defaults" in line for line in out)
+        assert ci.seq.tracks["bass"].patch["attack"] == pytest.approx(
+            SineVoice.PARAMS["attack"].default
+        )
 
 
 # ── Sampler voice ─────────────────────────────────────────────────────────────

@@ -1,0 +1,126 @@
+{
+  "bpm": 100,
+  "steps_per_beat": 4,
+  "octave_offset": 0,
+  "drum_map": {
+    "kick": 36,
+    "snare": 38,
+    "hihat": 42,
+    "clap": 39
+  },
+  "tracks": {
+    "bass": {
+      "name": "bass",
+      "output": "audio",
+      "instrument": "sine",
+      "patch": {
+        "attack": 0.01,
+        "decay": 0.15,
+        "sustain": 0.5,
+        "release": 0.25,
+        "volume": 0.65
+      },
+      "color": null
+    },
+    "lead": {
+      "name": "lead",
+      "output": "audio",
+      "instrument": "subtr",
+      "patch": {
+        "wave": "saw",
+        "detune": 5.0,
+        "cutoff": 800.0,
+        "resonance": 0.2,
+        "env_amt": 0.6,
+        "attack": 0.01,
+        "decay": 0.25,
+        "sustain": 0.4,
+        "release": 0.3,
+        "f_attack": 0.01,
+        "f_decay": 0.2,
+        "f_sustain": 0.1,
+        "volume": 0.5
+      },
+      "color": null
+    },
+    "perc": {
+      "name": "perc",
+      "output": "audio",
+      "instrument": "sine",
+      "patch": {
+        "attack": 0.001,
+        "decay": 0.06,
+        "sustain": 0.0,
+        "release": 0.04,
+        "volume": 0.7
+      },
+      "color": null
+    }
+  },
+  "patterns": {
+    "bass_line": {
+      "name": "bass_line",
+      "steps": 16,
+      "channel": 0,
+      "muted": false,
+      "muted_notes": [],
+      "swing": 0,
+      "swing_notes": {},
+      "cc_auto": {},
+      "cc_interp": {},
+      "track": "bass",
+      "data": {
+        "0":  [[48, 110, 2]],
+        "3":  [[48,  80, 1]],
+        "4":  [[52,  95, 2]],
+        "6":  [[52,  70, 1]],
+        "8":  [[55, 105, 2]],
+        "10": [[55,  75, 1]],
+        "12": [[48, 100, 3]],
+        "15": [[58,  85, 1]]
+      }
+    },
+    "lead_line": {
+      "name": "lead_line",
+      "steps": 16,
+      "channel": 1,
+      "muted": false,
+      "muted_notes": [],
+      "swing": 0,
+      "swing_notes": {},
+      "cc_auto": {},
+      "cc_interp": {},
+      "track": "lead",
+      "data": {
+        "0":  [[60, 100, 2]],
+        "2":  [[62,  80, 1]],
+        "4":  [[64,  95, 2]],
+        "6":  [[65,  75, 1]],
+        "8":  [[67, 105, 2]],
+        "10": [[65,  85, 1]],
+        "12": [[64,  90, 2]],
+        "14": [[62,  80, 1]]
+      }
+    },
+    "perc_line": {
+      "name": "perc_line",
+      "steps": 16,
+      "channel": 2,
+      "muted": false,
+      "muted_notes": [],
+      "swing": 0,
+      "swing_notes": {},
+      "cc_auto": {},
+      "cc_interp": {},
+      "track": "perc",
+      "data": {
+        "0":  [[72, 110, 1]],
+        "4":  [[72,  90, 1]],
+        "6":  [[74,  70, 1]],
+        "8":  [[72, 105, 1]],
+        "12": [[72, 100, 1]],
+        "14": [[74,  75, 1]]
+      }
+    }
+  }
+}

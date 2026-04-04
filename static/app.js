@@ -28,6 +28,20 @@ function sequencer() {
         midiLog: [], // scrolling text MIDI output
         midiLogMax: 200,
         _pendingMidiNotes: [], // accumulator for current step
+        tracks: {},
+        activeView: 'pattern',
+        rackTrack: null,
+        arrangement: {
+            clips: {},
+            measure_steps: 16,
+            loop_start: null,
+            loop_end: null,
+        },
+        clipsByTrack: {},
+        song_mode: false,
+        selectedClip: null,
+        arrangerScrollLeft: 0,
+        barWidth: 80,
         layoutWidth: localStorage.getItem('layoutWidth') || 'none',
         layoutPresets: [
             { label: 'Compact', value: '960px' },
@@ -89,8 +103,17 @@ function sequencer() {
                 this.patterns = msg.patterns;
                 this.bpm = msg.bpm;
                 this.playing = msg.playing;
+                if (msg.tracks) this.tracks = msg.tracks;
                 if (msg.octave_offset !== undefined) this.octaveOffset = msg.octave_offset;
                 if (msg.drum_map) this.drumMap = msg.drum_map;
+                if (msg.arrangement) {
+                    this.arrangement.clips = msg.arrangement.clips;
+                    this.arrangement.measure_steps = msg.arrangement.measure_steps;
+                    this.arrangement.loop_start = msg.arrangement.loop_start;
+                    this.arrangement.loop_end = msg.arrangement.loop_end;
+                    this._rebuildClipsByTrack();
+                }
+                if (msg.song_mode !== undefined) this.song_mode = msg.song_mode;
                 // Clear stale selection if pattern was deleted
                 if (this.selectedPattern && !this.patterns[this.selectedPattern]) {
                     this.selectedPattern = null;
@@ -113,6 +136,8 @@ function sequencer() {
             } else if (msg.type === 'output') {
                 this.log.push(msg.text);
                 this.scrollLog();
+            } else if (msg.type === 'mode') {
+                this.activeView = msg.mode;
             } else if (msg.type === 'transport') {
                 this.playing = msg.playing;
                 this.bpm = msg.bpm;
@@ -150,10 +175,27 @@ function sequencer() {
                     this.explainPage = 0;
                     this.showExplain = true;
                 }
+                if (msg.rack_focus) {
+                    this.rackTrack = msg.rack_focus;
+                }
+                if (msg.arranger_goto !== undefined && this.$refs.arrTimeline) {
+                    this.$refs.arrTimeline.scrollLeft = msg.arranger_goto * this.barWidth;
+                }
+                if (msg.loop_start !== undefined) {
+                    this.arrangement.loop_start = msg.loop_start;
+                }
+                if (msg.loop_end !== undefined) {
+                    this.arrangement.loop_end = msg.loop_end;
+                }
+                if (msg.synth_patch && this.tracks[msg.synth_patch]) {
+                    this.tracks[msg.synth_patch].patch = msg.patch;
+                }
                 if (msg.clear_log) {
                     this.log = [];
                     this.scrollLog();
                 }
+            } else if (msg.type === 'rack_focus') {
+                this.rackTrack = msg.track;
             } else if (msg.type === 'midi_out') {
                 if (this.showMidi) {
                     this._pendingMidiNotes.push({
@@ -284,6 +326,18 @@ function sequencer() {
             if (event.ctrlKey && event.key === '`') {
                 event.preventDefault();
                 this.switchTab('toggle');
+            }
+            if (event.ctrlKey && event.key === 'p') {
+                event.preventDefault();
+                this.sendCommand('view pattern');
+            }
+            if (event.ctrlKey && event.key === 'a') {
+                event.preventDefault();
+                this.sendCommand('view arranger');
+            }
+            if (event.ctrlKey && event.key === 'r') {
+                event.preventDefault();
+                this.sendCommand('view rack');
             }
             if (event.ctrlKey && ['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(event.code)) {
                 event.preventDefault();
@@ -459,6 +513,7 @@ function sequencer() {
                 { keys: 'Ctrl+Space', label: 'Play/Stop' },
                 { keys: 'Ctrl+`', label: 'Switch Tab' },
                 { keys: 'Ctrl+1-4', label: 'Width' },
+                { keys: 'Ctrl+P/A/R', label: 'View' },
                 { keys: '/', label: 'Quick Start' },
                 { keys: '?', label: 'Help' },
             ];
@@ -824,6 +879,139 @@ function sequencer() {
                 }
             }
             return hint;
+        },
+
+        // ── Rack view helpers ──────────────────────────────────
+        normParam(value, paramName) {
+            if (typeof value !== 'number') return 0;
+            if (
+                paramName === 'volume' ||
+                paramName === 'sustain' ||
+                paramName === 'resonance' ||
+                paramName === 'env_amt'
+            ) {
+                return Math.min(Math.max(value, 0), 1);
+            }
+            if (paramName === 'detune') return Math.min(Math.max(value / 100, 0), 1);
+            if (paramName === 'cutoff') return Math.min(Math.max(value / 20000, 0), 1);
+            if (
+                paramName === 'attack' ||
+                paramName === 'decay' ||
+                paramName === 'release' ||
+                paramName.endsWith('_attack') ||
+                paramName.endsWith('_decay')
+            ) {
+                return Math.min(Math.max(value / 2, 0), 1);
+            }
+            return Math.min(Math.max(value, 0), 1);
+        },
+
+        knobArc(value, paramName) {
+            const t = this.normParam(value, paramName);
+            const startAngle = -135;
+            const endAngle = -135 + t * 270;
+            const toRad = (deg) => (deg * Math.PI) / 180;
+            const r = 15;
+            const cx = 22;
+            const cy = 22;
+            const x1 = cx + r * Math.sin(toRad(startAngle));
+            const y1 = cy - r * Math.cos(toRad(startAngle));
+            const x2 = cx + r * Math.sin(toRad(endAngle));
+            const y2 = cy - r * Math.cos(toRad(endAngle));
+            const largeArc = t * 270 > 180 ? 1 : 0;
+            if (t <= 0) return '';
+            if (t >= 1) {
+                const xMid = cx + r * Math.sin(toRad(0));
+                const yMid = cy - r * Math.cos(toRad(0));
+                return `M ${x1} ${y1} A ${r} ${r} 0 1 1 ${xMid} ${yMid} A ${r} ${r} 0 1 1 ${x2} ${y2}`;
+            }
+            return `M ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2}`;
+        },
+
+        knobTip(value, paramName) {
+            const t = this.normParam(value, paramName);
+            const angle = -135 + t * 270;
+            const toRad = (deg) => (deg * Math.PI) / 180;
+            const r = 10;
+            return {
+                x: 22 + r * Math.sin(toRad(angle)),
+                y: 22 - r * Math.cos(toRad(angle)),
+            };
+        },
+
+        // ── Arranger view helpers ──────────────────────────────────────
+        get totalBars() {
+            const maxMeasure = Object.keys(this.arrangement.clips || {})
+                .map(Number)
+                .reduce((a, b) => Math.max(a, b), 15);
+            return maxMeasure + 5;
+        },
+
+        _rebuildClipsByTrack() {
+            const byTrack = {};
+            const clips = this.arrangement.clips || {};
+            for (const [measureStr, trackClips] of Object.entries(clips)) {
+                const bar = parseInt(measureStr);
+                for (const [trackName, clip] of Object.entries(trackClips)) {
+                    if (!byTrack[trackName]) byTrack[trackName] = [];
+                    byTrack[trackName].push({ bar, ...clip });
+                }
+            }
+            for (const arr of Object.values(byTrack)) arr.sort((a, b) => a.bar - b.bar);
+            this.clipsByTrack = byTrack;
+        },
+
+        getClipsForTrack(trackName) {
+            return this.clipsByTrack[trackName] || [];
+        },
+
+        clipStyle(clip) {
+            const left = clip.bar * this.barWidth + 2;
+            const stepCount =
+                clip.end !== null ? clip.end - clip.start + 1 : this.arrangement.measure_steps;
+            const width = Math.max(
+                16,
+                Math.round((stepCount / this.arrangement.measure_steps) * this.barWidth) - 4,
+            );
+            return `left:${left}px; width:${width}px`;
+        },
+
+        clipLabel(clip) {
+            if (clip.pattern.length > 10) return clip.pattern.slice(0, 9) + '\u2026';
+            return clip.pattern;
+        },
+
+        selectClip(trackName, bar, clip) {
+            this.selectedClip = { track: trackName, bar, clip };
+        },
+
+        arrangerPlayheadPx() {
+            if (!this.playing || this.currentStep < 0) return -2;
+            const measure = Math.floor(this.currentStep / this.arrangement.measure_steps);
+            const stepInMeasure = this.currentStep % this.arrangement.measure_steps;
+            return (
+                measure * this.barWidth +
+                (stepInMeasure / this.arrangement.measure_steps) * this.barWidth
+            );
+        },
+
+        rackAdsrPath() {
+            const track = this.rackTrack && this.tracks[this.rackTrack];
+            if (!track) return '';
+            const p = track.patch;
+            const a = Math.min((p.attack || 0.01) * 30, 25);
+            const d = Math.min((p.decay || 0.15) * 20, 20);
+            const s = (p.sustain !== undefined ? p.sustain : 0.5) * 30;
+            const r = Math.min((p.release || 0.25) * 20, 20);
+            const top = 5;
+            const base = 38;
+            const x0 = 5;
+            const x1 = x0 + a;
+            const x2 = x1 + d;
+            const x3 = x2 + 30;
+            const x4 = x3 + r;
+            const sy = base - s;
+            return `M ${x0} ${base} L ${x1} ${top} L ${x2} ${sy} L ${x3} ${sy} L ${x4} ${base}`;
         },
     };
 }

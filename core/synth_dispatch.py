@@ -1,4 +1,4 @@
-"""SynthDispatcher — handles @synth_name commands for synth parameter editing."""
+"""SynthDispatcher — handles @<track> commands for synth parameter editing."""
 
 from __future__ import annotations
 
@@ -17,73 +17,73 @@ PRESETS_DIR = Path(__file__).parent.parent / "presets"
 
 
 class SynthDispatcher:
-    """Routes @synth_name commands to the appropriate voice class handler.
+    """Routes @<track> commands to the appropriate voice class handler.
 
     Called by CommandInterface.handle() when the command starts with '@'.
+    The prefix is the track name; the synth type is derived from the track's instrument.
     Handles: set, params, reset, preset save/load/list.
     """
 
     def __init__(self, sequencer: Sequencer) -> None:
         self._seq = sequencer
 
-    def dispatch(self, synth_name: str, rest: str) -> list[str]:
-        """Entry point. synth_name is the part after '@', rest is the remainder."""
+    def dispatch(self, track_name: str, rest: str) -> list[str]:
+        """Entry point. track_name is the part after '@', rest is the remainder."""
         output: list[str] = []
         parts = rest.split()
         if not parts:
-            output.append(f"  Usage: @{synth_name} <set|params|reset|preset> <track> ...")
+            output.append(f"  Usage: @{track_name} <set|params|reset|preset> ...")
             return output
 
         sub = parts[0].lower()
         args = parts[1:]
 
         if sub == "set":
-            output.extend(self._set(synth_name, args))
+            output.extend(self._set(track_name, args))
         elif sub == "params":
-            output.extend(self._params(synth_name, args))
+            output.extend(self._params(track_name))
         elif sub == "reset":
-            output.extend(self._reset(synth_name, args))
+            output.extend(self._reset(track_name))
         elif sub == "preset":
-            output.extend(self._preset(synth_name, args))
+            output.extend(self._preset(track_name, args))
         else:
-            output.append(f"  Unknown @{synth_name} subcommand '{sub}'."
+            output.append(f"  Unknown @{track_name} subcommand '{sub}'."
                           f" Use: set, params, reset, preset")
         return output
 
     # ── Helpers ───────────────────────────────────────────────────────────
 
-    def _resolve(self, synth_name: str, track_name: str) -> tuple | None:
-        """Return (track, voice_class, params) or None on error (errors emitted)."""
+    def _resolve(self, track_name: str) -> tuple[tuple | None, list[str]]:
+        """Return (track, voice_class, params) or (None, errors)."""
         from audio.registry import get_voice
         track = self._seq.tracks.get(track_name)
         if track is None:
             return None, [f"  Track '{track_name}' not found"]
+        synth_name = track.instrument
+        if not synth_name:
+            return None, [f"  Track '{track_name}' has no instrument assigned"]
         voice_cls = get_voice(synth_name)
         if voice_cls is None:
-            return None, [f"  Unknown synth '@{synth_name}'"]
-        if track.instrument != synth_name:
-            return None, [f"  Track '{track_name}' uses '{track.instrument}', not '{synth_name}'"]
+            return None, [f"  Unknown synth '{synth_name}' on track '{track_name}'"]
         return (track, voice_cls, voice_cls.PARAMS), []
 
     # ── set ───────────────────────────────────────────────────────────────
 
-    def _set(self, synth_name: str, args: list[str]) -> list[str]:
-        """@synth set <track> <param> <value> [<param> <value> ...]"""
-        if len(args) < 3 or len(args) % 2 == 0:
-            return [f"  Usage: @{synth_name} set <track> <param> <value> [<param> <value> ...]"]
-        track_name = args[0]
-        result, err = self._resolve(synth_name, track_name)
+    def _set(self, track_name: str, args: list[str]) -> list[str]:
+        """@<track> set <param> <value> [<param> <value> ...]"""
+        if len(args) < 2 or len(args) % 2 != 0:
+            return [f"  Usage: @{track_name} set <param> <value> [<param> <value> ...]"]
+        result, err = self._resolve(track_name)
         if err:
             return err
         track, voice_cls, params = result
-        output = []
-        pairs = args[1:]
-        for i in range(0, len(pairs), 2):
-            param_name, raw_val = pairs[i], pairs[i + 1]
+        output: list[str] = []
+        for i in range(0, len(args), 2):
+            param_name, raw_val = args[i], args[i + 1]
             param = params.get(param_name)
             if param is None:
                 output.append(f"  Unknown param '{param_name}'."
-                               f" Use @{synth_name} params {track_name}")
+                               f" Use @{track_name} params")
                 continue
             try:
                 value = param.validate(raw_val)
@@ -98,15 +98,13 @@ class SynthDispatcher:
 
     # ── params ────────────────────────────────────────────────────────────
 
-    def _params(self, synth_name: str, args: list[str]) -> list[str]:
-        """@synth params <track>  — list all params with current values."""
-        if not args:
-            return [f"  Usage: @{synth_name} params <track>"]
-        track_name = args[0]
-        result, err = self._resolve(synth_name, track_name)
+    def _params(self, track_name: str) -> list[str]:
+        """@<track> params  — list all params with current values."""
+        result, err = self._resolve(track_name)
         if err:
             return err
         track, voice_cls, params = result
+        synth_name = track.instrument
         output = [f"  {synth_name} params for track '{track_name}':"]
         for name, param in params.items():
             current = track.patch.get(name, param.default)
@@ -120,12 +118,9 @@ class SynthDispatcher:
 
     # ── reset ─────────────────────────────────────────────────────────────
 
-    def _reset(self, synth_name: str, args: list[str]) -> list[str]:
-        """@synth reset <track>  — restore all params to defaults."""
-        if not args:
-            return [f"  Usage: @{synth_name} reset <track>"]
-        track_name = args[0]
-        result, err = self._resolve(synth_name, track_name)
+    def _reset(self, track_name: str) -> list[str]:
+        """@<track> reset  — restore all params to defaults."""
+        result, err = self._resolve(track_name)
         if err:
             return err
         track, voice_cls, params = result
@@ -135,38 +130,37 @@ class SynthDispatcher:
 
     # ── preset ────────────────────────────────────────────────────────────
 
-    def _preset(self, synth_name: str, args: list[str]) -> list[str]:
-        """@synth preset <track> save <name> | load <name> | list"""
-        if len(args) < 2:
-            return [f"  Usage: @{synth_name} preset <track> save|load|list [<name>]"]
-        track_name, sub = args[0], args[1].lower()
+    def _preset(self, track_name: str, args: list[str]) -> list[str]:
+        """@<track> preset save <name> | load <name> | list"""
+        if not args:
+            return [f"  Usage: @{track_name} preset save|load|list [<name>]"]
+        sub = args[0].lower()
+
+        # Resolve track to get synth name for preset directory
+        result, err = self._resolve(track_name)
+        if err:
+            return err
+        track, voice_cls, params = result
+        synth_name = track.instrument
         preset_dir = PRESETS_DIR / synth_name
         preset_dir.mkdir(parents=True, exist_ok=True)
 
         if sub == "list":
             files = sorted(preset_dir.glob("*.json"))
             if not files:
-                return [f"  No presets for @{synth_name}"]
-            return [f"  @{synth_name} presets: {', '.join(f.stem for f in files)}"]
+                return [f"  No presets for {synth_name}"]
+            return [f"  {synth_name} presets: {', '.join(f.stem for f in files)}"]
 
-        if len(args) < 3:
-            return [f"  Usage: @{synth_name} preset <track> {sub} <name>"]
-        preset_name = args[2]
+        if len(args) < 2:
+            return [f"  Usage: @{track_name} preset {sub} <name>"]
+        preset_name = args[1]
         preset_path = preset_dir / f"{preset_name}.json"
 
         if sub == "save":
-            result, err = self._resolve(synth_name, track_name)
-            if err:
-                return err
-            track, _, _ = result
             preset_path.write_text(json.dumps(track.patch, indent=2))
-            return [f"  ✓ Saved preset '{preset_name}' for @{synth_name}"]
+            return [f"  ✓ Saved preset '{preset_name}' for {synth_name}"]
 
         if sub == "load":
-            result, err = self._resolve(synth_name, track_name)
-            if err:
-                return err
-            track, voice_cls, params = result
             if not preset_path.exists():
                 return [f"  Preset '{preset_name}' not found"]
             data = json.loads(preset_path.read_text())

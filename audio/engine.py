@@ -121,8 +121,8 @@ class AudioEngine:
                 still_active.append(voice)
         self._voices = still_active
 
-        # Soft clip to prevent harsh clipping at full polyphony
-        np.clip(outdata, -1.0, 1.0, out=outdata)
+        # Soft-limit via tanh — gives gentle saturation instead of harsh clipping
+        np.tanh(outdata, out=outdata)
 
     # ── Stream lifecycle ──────────────────────────────────────────────────
 

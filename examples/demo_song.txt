@@ -1,0 +1,221 @@
+# Demo Song — Melodic Electronic / Dark Ambient Groove
+# Key: A minor | BPM: 124 | 8-bar arrangement
+#
+# This script recreates demo_song.json from scratch using commands.
+# Run each line in the command input, or paste them in sequence.
+
+# --- Tempo ---
+bpm 124
+
+# --- Create Tracks ---
+mktrack drums audio
+mktrack bass audio
+mktrack lead audio
+mktrack pad audio
+
+# --- Configure Track Instruments and Patches ---
+
+# Drums: sine with very percussive envelope
+instrument drums sine
+@sine set drums attack 0.001 decay 0.07 sustain 0.0 release 0.04 volume 0.85
+
+# Bass: sine with punchy envelope
+instrument bass sine
+@sine set bass attack 0.005 decay 0.18 sustain 0.25 release 0.12 volume 0.75
+
+# Lead: subtractive, bright sawtooth
+instrument lead subtr
+@subtr set lead wave saw detune 8.0 cutoff 1800.0 resonance 0.45 env_amt 0.75
+@subtr set lead attack 0.01 decay 0.12 sustain 0.55 release 0.18
+@subtr set lead f_attack 0.005 f_decay 0.15 f_sustain 0.1 volume 0.6
+
+# Pad: subtractive, soft square
+instrument pad subtr
+@subtr set pad wave square detune 3.0 cutoff 500.0 resonance 0.1 env_amt 0.15
+@subtr set pad attack 0.35 decay 0.4 sustain 0.85 release 0.7
+@subtr set pad f_attack 0.3 f_decay 0.5 f_sustain 0.4 volume 0.35
+
+# --- Drum Patterns ---
+
+# drums_intro — sparse kick + knock
+new drums_intro 16 0
+assign drums_intro drums
+put drums_intro 0 C2 120 1
+put drums_intro 8 C2 110 1
+put drums_intro 12 C3 95 1
+
+# drums_main — four-on-floor + snare + hihats
+new drums_main 16 0
+assign drums_main drums
+put drums_main 0 C2 120 1
+put drums_main 2 C4 68 1
+put drums_main 4 C2 105 1
+put drums_main 4 C3 112 1
+put drums_main 6 C4 65 1
+put drums_main 8 C2 115 1
+put drums_main 10 C4 72 1
+put drums_main 12 C2 105 1
+put drums_main 12 C3 110 1
+put drums_main 14 C4 68 1
+put drums_main 15 C2 80 1
+
+# drums_chorus — 16th-note hihats, energetic
+new drums_chorus 16 0
+assign drums_chorus drums
+put drums_chorus 0 C2 122 1
+put drums_chorus 1 C4 55 1
+put drums_chorus 2 C4 65 1
+put drums_chorus 3 C4 58 1
+put drums_chorus 4 C2 108 1
+put drums_chorus 4 C3 115 1
+put drums_chorus 5 C4 58 1
+put drums_chorus 6 C4 68 1
+put drums_chorus 7 C4 58 1
+put drums_chorus 8 C2 118 1
+put drums_chorus 9 C4 55 1
+put drums_chorus 10 C4 65 1
+put drums_chorus 11 C4 58 1
+put drums_chorus 12 C2 108 1
+put drums_chorus 12 C3 112 1
+put drums_chorus 13 C4 58 1
+put drums_chorus 14 C2 88 1
+put drums_chorus 14 C4 68 1
+put drums_chorus 15 C4 60 1
+
+# --- Bass Patterns ---
+
+# bass_verse — sparse A minor bass
+new bass_verse 16 1
+assign bass_verse bass
+put bass_verse 0 A2 112 2
+put bass_verse 3 A2 85 1
+put bass_verse 4 D3 102 2
+put bass_verse 7 D3 78 1
+put bass_verse 8 E3 108 2
+put bass_verse 10 C3 88 1
+put bass_verse 12 A2 105 3
+put bass_verse 15 E3 92 1
+
+# bass_chorus — active, running feel
+new bass_chorus 16 1
+assign bass_chorus bass
+put bass_chorus 0 A2 115 2
+put bass_chorus 2 A2 88 1
+put bass_chorus 4 D3 108 2
+put bass_chorus 6 E3 95 1
+put bass_chorus 8 C3 112 2
+put bass_chorus 9 D3 85 1
+put bass_chorus 10 E3 108 1
+put bass_chorus 12 A2 115 2
+put bass_chorus 14 B2 95 1
+put bass_chorus 15 E3 100 1
+
+# --- Lead Patterns ---
+
+# lead_verse — simple A minor motif
+new lead_verse 16 2
+assign lead_verse lead
+put lead_verse 0 A3 100 3
+put lead_verse 4 C4 95 2
+put lead_verse 6 D4 85 1
+put lead_verse 8 E4 102 4
+put lead_verse 12 D4 92 2
+put lead_verse 14 C4 82 1
+put lead_verse 15 A3 75 1
+
+# lead_chorus — energetic, higher register
+new lead_chorus 16 2
+assign lead_chorus lead
+put lead_chorus 0 E4 110 2
+put lead_chorus 2 G4 95 1
+put lead_chorus 4 A4 108 2
+put lead_chorus 6 G4 88 1
+put lead_chorus 8 E4 105 2
+put lead_chorus 10 D4 85 1
+put lead_chorus 11 E4 78 1
+put lead_chorus 12 C4 100 3
+put lead_chorus 15 B3 82 1
+
+# lead_bridge — ascending line to climax
+new lead_bridge 16 2
+assign lead_bridge lead
+put lead_bridge 0 A3 98 2
+put lead_bridge 3 B3 80 1
+put lead_bridge 4 C4 102 2
+put lead_bridge 6 D4 88 1
+put lead_bridge 8 E4 108 3
+put lead_bridge 11 F4 85 1
+put lead_bridge 12 G4 105 2
+put lead_bridge 14 A4 92 1
+put lead_bridge 15 B4 80 1
+
+# --- Pad Patterns ---
+
+# pad_main — Am chord, sustained
+new pad_main 16 3
+assign pad_main pad
+put pad_main 0 A3 80 4
+put pad_main 0 C4 75 4
+put pad_main 0 E4 72 4
+put pad_main 8 A3 75 4
+put pad_main 8 C4 70 4
+put pad_main 8 E4 68 4
+
+# pad_chorus — chord changes Am -> Dm -> Em -> C
+new pad_chorus 16 3
+assign pad_chorus pad
+put pad_chorus 0 A3 82 4
+put pad_chorus 0 C4 78 4
+put pad_chorus 0 E4 75 4
+put pad_chorus 4 D3 80 4
+put pad_chorus 4 F3 75 4
+put pad_chorus 4 A3 72 4
+put pad_chorus 8 E3 80 4
+put pad_chorus 8 G3 75 4
+put pad_chorus 8 B3 72 4
+put pad_chorus 12 C3 80 4
+put pad_chorus 12 E3 75 4
+put pad_chorus 12 G3 72 4
+
+# --- Arrangement (8 bars) ---
+# Bars 0-1: Intro (drums_intro + bass_verse)
+aclip 0 drums drums_intro
+aclip 0 bass bass_verse
+aclip 1 drums drums_intro
+aclip 1 bass bass_verse
+
+# Bars 2-3: Verse (drums_main + bass_verse + lead_verse)
+aclip 2 drums drums_main
+aclip 2 bass bass_verse
+aclip 2 lead lead_verse
+aclip 3 drums drums_main
+aclip 3 bass bass_verse
+aclip 3 lead lead_verse
+
+# Bars 4-5: Chorus (drums_main + bass_chorus + lead_chorus + pad_main)
+aclip 4 drums drums_main
+aclip 4 bass bass_chorus
+aclip 4 lead lead_chorus
+aclip 4 pad pad_main
+aclip 5 drums drums_main
+aclip 5 bass bass_chorus
+aclip 5 lead lead_chorus
+aclip 5 pad pad_main
+
+# Bars 6-7: Bridge/Climax (drums_chorus + bass_chorus + lead_bridge + pad_chorus)
+aclip 6 drums drums_chorus
+aclip 6 bass bass_chorus
+aclip 6 lead lead_bridge
+aclip 6 pad pad_chorus
+aclip 7 drums drums_chorus
+aclip 7 bass bass_chorus
+aclip 7 lead lead_bridge
+aclip 7 pad pad_chorus
+
+# Set loop boundaries
+aloop 0 7
+
+# --- Ready to play! ---
+# Enable song mode and hit play:
+# song on
+# play

@@ -49,6 +49,8 @@ def _autosave():
             "macros": project_macros,
             "history": chat._history,
             "next_id": chat._next_id,
+            "arrangement": chat.seq.arrangement.to_dict(),
+            "song_mode": chat.seq.song_mode,
         }
         AUTOSAVE_PATH.write_text(json.dumps(data))
         logger.debug("Autosaved %d patterns", len(chat.seq.patterns))
@@ -82,6 +84,11 @@ def _autoload():
             from core.tracks import Track
             for name, track_dict in data["tracks"].items():
                 chat.seq.tracks[name] = Track.from_dict(track_dict)
+        if "arrangement" in data:
+            from core.arrangement import Arrangement
+            chat.seq.arrangement = Arrangement.from_dict(data["arrangement"])
+        if "song_mode" in data:
+            chat.seq.song_mode = data["song_mode"]
         n = len(chat.seq.patterns)
         logger.info("Restored %d patterns from autosave (%s BPM)", n, chat.seq.bpm)
     except Exception:
@@ -213,6 +220,18 @@ async def ai_translate(req: AIRequest):
     return result
 
 
+@app.get("/api/debug")
+async def debug_state():
+    """Debug: return current arrangement state."""
+    arr = chat.seq.arrangement
+    return {
+        "arrangement_id": id(arr),
+        "clips_count": len(arr.clips),
+        "clips_keys": list(arr.clips.keys()),
+        "song_mode": chat.seq.song_mode,
+    }
+
+
 @app.get("/api/commands")
 async def get_commands():
     """Return command registry as JSON for client tab-completion."""
@@ -267,6 +286,13 @@ async def load_session(req: dict):
         chat.seq.tracks.clear()
         for name, tdata in req["tracks"].items():
             chat.seq.tracks[name] = Track.from_dict(tdata)
+    if "arrangement" in req:
+        from core.arrangement import Arrangement
+        chat.seq.arrangement = Arrangement.from_dict(req["arrangement"])
+    else:
+        from core.arrangement import Arrangement
+        chat.seq.arrangement = Arrangement()
+    chat.seq.song_mode = req.get("song_mode", False)
     chat.seq.sync_audio()
     await broadcast(chat.seq.get_state())
     n_pat = len(chat.seq.patterns)

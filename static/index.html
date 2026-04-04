@@ -5,10 +5,10 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>Syntax</title>
         <!-- <link rel="stylesheet" href="https://unpkg.com/@knadh/oat/oat.min.css"> -->
-        <link rel="stylesheet" href="/static/style.css?v=5" />
+        <link rel="stylesheet" href="/static/style.css?v=12" />
         <!-- <script src="https://unpkg.com/@knadh/oat/oat.min.js" defer></script> -->
         <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3/dist/cdn.min.js"></script>
-        <script src="/static/app.js?v=2"></script>
+        <script src="/static/app.js?v=14"></script>
     </head>
     <body>
         <main x-data="sequencer()">
@@ -58,6 +58,27 @@
                         </template>
                     </select>
                 </div>
+                <div class="view-tabs">
+                    <span
+                        class="view-tab"
+                        :class="{ active: activeView === 'pattern' }"
+                        @click="sendCommand('view pattern')"
+                        >Pattern</span
+                    >
+                    <span
+                        class="view-tab"
+                        :class="{ active: activeView === 'arranger' }"
+                        @click="sendCommand('view arranger')"
+                        >Arranger</span
+                    >
+                    <span
+                        class="view-tab"
+                        :class="{ active: activeView === 'rack' }"
+                        @click="sendCommand('view rack')"
+                        >Rack</span
+                    >
+                </div>
+                <span class="mode-badge" x-text="activeView.toUpperCase()"></span>
                 <div class="transport-bpm">
                     <label>BPM</label>
                     <input
@@ -125,8 +146,8 @@
                 </div>
             </div>
 
-            <!-- Split Container -->
-            <div class="split-container" x-show="!showExplain">
+            <!-- Split Container (Pattern View) -->
+            <div class="split-container" x-show="activeView === 'pattern' && !showExplain">
                 <!-- Left Panel: Detail + Controls -->
                 <div class="detail-panel">
                     <div class="panel-title">Detail</div>
@@ -261,6 +282,238 @@
                             </div>
                         </template>
                     </div>
+                </div>
+            </div>
+
+            <!-- Rack View -->
+            <div x-show="activeView === 'rack' && !showExplain" class="rack-view">
+                <!-- Left: track sidebar -->
+                <div class="rack-sidebar">
+                    <div class="panel-title">Tracks</div>
+                    <template x-for="(track, name) in tracks" :key="name">
+                        <div
+                            class="rack-track-row"
+                            :class="{ selected: rackTrack === name }"
+                            @click="sendCommand('focus ' + name)"
+                        >
+                            <span class="rack-track-name" x-text="name"></span>
+                            <span
+                                class="rack-track-meta"
+                                x-text="track.instrument + ' \u00B7 ' + track.output"
+                            ></span>
+                        </div>
+                    </template>
+                    <div class="rack-empty" x-show="Object.keys(tracks).length === 0">
+                        No tracks. Create one with <code>mktrack &lt;name&gt;</code>
+                    </div>
+                </div>
+
+                <!-- Right: param panel -->
+                <div class="rack-params" x-show="rackTrack && tracks[rackTrack]">
+                    <div class="rack-params-header">
+                        <span class="rack-params-title" x-text="rackTrack"></span>
+                        <span
+                            class="rack-params-hint"
+                            x-text="'@' + rackTrack + ' set <param> <value>'"
+                        ></span>
+                        <!-- ADSR envelope inline -->
+                        <div class="rack-adsr-wrap" x-show="rackTrack && tracks[rackTrack]">
+                            <span class="rack-adsr-label">ENVELOPE</span>
+                            <svg class="adsr-shape" viewBox="0 0 120 40">
+                                <path :d="rackAdsrPath()" class="adsr-path" />
+                            </svg>
+                        </div>
+                    </div>
+                    <!-- Param grid -->
+                    <div class="rack-param-grid">
+                        <template
+                            x-for="(value, param) in (rackTrack && tracks[rackTrack] ? tracks[rackTrack].patch : {})"
+                            :key="param"
+                        >
+                            <div class="rack-param-cell">
+                                <svg
+                                    x-show="typeof value === 'number'"
+                                    class="knob"
+                                    viewBox="0 0 44 44"
+                                >
+                                    <circle cx="22" cy="22" r="18" class="knob-track" />
+                                    <path
+                                        :d="knobArc(value, param)"
+                                        class="knob-fill"
+                                        stroke-linecap="round"
+                                    />
+                                    <line
+                                        x1="22"
+                                        y1="22"
+                                        :x2="knobTip(value, param).x"
+                                        :y2="knobTip(value, param).y"
+                                        class="knob-indicator"
+                                    />
+                                </svg>
+                                <span class="rack-param-name" x-text="param"></span>
+                                <span
+                                    class="rack-param-value"
+                                    x-text="typeof value === 'number' ? value.toFixed(value < 1 && value !== 0 ? 3 : 1) : value"
+                                ></span>
+                            </div>
+                        </template>
+                    </div>
+                </div>
+                <div class="rack-params-empty" x-show="!rackTrack || !tracks[rackTrack]">
+                    Use <code>focus &lt;track&gt;</code> or type <code>view rack</code> then
+                    <code>focus &lt;name&gt;</code>
+                </div>
+            </div>
+
+            <!-- Arranger View -->
+            <div x-show="activeView === 'arranger' && !showExplain" class="arranger-view">
+                <div class="arr-main">
+                    <!-- Fixed left: track header column -->
+                    <div class="arr-track-headers">
+                        <div
+                            class="arr-corner"
+                            x-text="'Track \u00B7 ' + arrangement.measure_steps + ' steps \u00B7 4/4'"
+                        ></div>
+                        <template x-for="(track, name) in tracks" :key="name">
+                            <div class="arr-track-row">
+                                <div class="arr-track-info">
+                                    <div class="arr-tname" x-text="name"></div>
+                                    <div
+                                        class="arr-tinst"
+                                        x-text="(track.instrument || '\u2014') + ' \u00B7 ' + track.output"
+                                    ></div>
+                                    <div>
+                                        <span class="arr-type-badge pat">PATTERN</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </template>
+                        <div class="arr-empty" x-show="Object.keys(tracks).length === 0">
+                            No tracks yet.
+                        </div>
+                    </div>
+
+                    <!-- Scrollable timeline -->
+                    <div class="arr-timeline" x-ref="arrTimeline">
+                        <!-- Bar ruler -->
+                        <div class="arr-bar-ruler" x-ref="arrRuler">
+                            <!-- Playhead -->
+                            <div
+                                class="arr-playhead"
+                                :style="'left:' + arrangerPlayheadPx() + 'px'"
+                            ></div>
+                            <!-- Loop bracket -->
+                            <template
+                                x-if="arrangement.loop_start !== null && arrangement.loop_end !== null"
+                            >
+                                <div
+                                    class="loop-bracket"
+                                    :style="'left:' + (arrangement.loop_start * barWidth) + 'px; width:' + ((arrangement.loop_end - arrangement.loop_start + 1) * barWidth) + 'px'"
+                                ></div>
+                            </template>
+                            <template x-for="bar in totalBars" :key="bar">
+                                <div
+                                    class="arr-bar-num"
+                                    :class="{
+                                        'loop-start': arrangement.loop_start === bar - 1,
+                                        'loop-end': arrangement.loop_end === bar - 1,
+                                    }"
+                                    x-text="bar"
+                                ></div>
+                            </template>
+                        </div>
+
+                        <!-- Track rows with clips -->
+                        <div class="arr-rows">
+                            <template x-for="(track, name) in tracks" :key="name">
+                                <div class="arr-row">
+                                    <!-- Background cells -->
+                                    <template x-for="bar in totalBars" :key="bar">
+                                        <div class="arr-cell"></div>
+                                    </template>
+                                    <!-- Clips for this track -->
+                                    <template
+                                        x-for="clip in (clipsByTrack[name] || [])"
+                                        :key="clip.bar"
+                                    >
+                                        <div
+                                            class="clip"
+                                            :class="{ selected: selectedClip && selectedClip.track === name && selectedClip.bar === clip.bar }"
+                                            :style="clipStyle(clip)"
+                                            @click="selectClip(name, clip.bar, clip)"
+                                        >
+                                            <span class="clip-name" x-text="clipLabel(clip)"></span>
+                                            <span
+                                                class="clip-offset"
+                                                x-show="clip.start > 0"
+                                                x-text="'s:' + clip.start"
+                                            ></span>
+                                        </div>
+                                    </template>
+                                </div>
+                            </template>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Clip detail strip -->
+                <div class="clip-detail" :class="{ hidden: !selectedClip }">
+                    <span class="clip-detail-title"
+                        >CLIP
+                        <span
+                            x-text="selectedClip ? selectedClip.track + ' \u00B7 bar ' + selectedClip.bar + ' \u00B7 ' + selectedClip.clip.pattern : ''"
+                        ></span>
+                    </span>
+                    <div class="clip-field">
+                        <span class="clip-field-label">Pattern</span>
+                        <span
+                            class="clip-field-val wide"
+                            x-text="selectedClip ? selectedClip.clip.pattern : ''"
+                        ></span>
+                    </div>
+                    <div class="clip-field">
+                        <span class="clip-field-label">Start</span>
+                        <span
+                            class="clip-field-val narrow"
+                            x-text="selectedClip ? selectedClip.clip.start : ''"
+                        ></span>
+                        <span style="font-size: 9px; color: var(--text-dim)">step</span>
+                    </div>
+                    <div class="clip-field">
+                        <span class="clip-field-label">End</span>
+                        <span
+                            class="clip-field-val narrow"
+                            x-text="selectedClip ? (selectedClip.clip.end !== null ? selectedClip.clip.end : '\u2014') : ''"
+                        ></span>
+                        <span style="font-size: 9px; color: var(--text-dim)">step</span>
+                    </div>
+                    <div class="clip-field">
+                        <span class="clip-field-label">Vol</span>
+                        <span
+                            class="clip-field-val narrow"
+                            x-text="selectedClip ? selectedClip.clip.volume.toFixed(2) : ''"
+                        ></span>
+                    </div>
+                    <div class="clip-field">
+                        <span class="clip-field-label">Pan</span>
+                        <span
+                            class="clip-field-val narrow"
+                            x-text="selectedClip ? selectedClip.clip.pan.toFixed(2) : ''"
+                        ></span>
+                    </div>
+                    <div class="clip-field">
+                        <span class="clip-field-label">Sig</span>
+                        <span
+                            class="clip-field-val narrow"
+                            x-text="selectedClip ? selectedClip.clip.time_sig : ''"
+                        ></span>
+                    </div>
+                    <span
+                        style="font-size: 9px; color: var(--text-dim); margin-left: 8px"
+                        x-show="selectedClip"
+                        x-text="selectedClip ? 'edit: clip ' + selectedClip.track + ' ' + selectedClip.bar + ' vol 0.8' : ''"
+                    >
+                    </span>
                 </div>
             </div>
 
