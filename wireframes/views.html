@@ -1,0 +1,1370 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Syntax — Wireframe</title>
+<style>
+:root {
+  --bg:         #0d0d14;
+  --surface:    #1a1a2e;
+  --surface2:   #2a2a3e;
+  --border:     #3a3a50;
+  --accent:     #7c5cbf;
+  --accent-dim: rgb(124 92 191 / 20%);
+  --filled:     #c084fc;
+  --text:       #e0e0e0;
+  --text-dim:   #888;
+  --green:      #22c55e;
+  --red:        #ef4444;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'JetBrains Mono', 'Fira Code', 'Courier New', monospace;
+  font-size: 11px;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: var(--surface); }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--accent-dim); }
+
+/* ── Transport ── */
+.transport-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.transport-status {
+  font-size: 11px; font-weight: bold; padding: 3px 10px;
+  border-radius: 4px; border: 1px solid var(--border);
+  background: var(--surface2);
+}
+.transport-status.playing { color: var(--green); border-color: var(--green); }
+.transport-status.stopped { color: var(--text-dim); }
+.sep { width: 1px; height: 18px; background: var(--border); margin: 0 4px; }
+.view-tabs { display: flex; }
+.view-tab {
+  padding: 3px 14px; cursor: pointer; color: var(--text-dim);
+  border: 1px solid transparent; border-radius: 4px; font-size: 11px; margin-right: 2px;
+}
+.view-tab.active { background: var(--surface2); border-color: var(--accent); color: var(--text); }
+.view-tab:hover:not(.active) { color: var(--text); background: var(--surface2); }
+.mode-badge {
+  font-size: 9px; padding: 2px 8px; border-radius: 3px; letter-spacing: 1px;
+  background: var(--surface2); border: 1px solid var(--accent); color: var(--accent);
+  text-transform: uppercase; font-weight: bold;
+}
+.bpm-group { margin-left: auto; display: flex; align-items: center; gap: 6px; color: var(--text-dim); }
+.bpm-val { color: var(--text); font-size: 13px; font-weight: bold; }
+
+/* ── Views ── */
+.view { display: none; flex: 1; min-height: 0; flex-direction: column; }
+.view.active { display: flex; }
+
+/* ════════════════════════════ PATTERN VIEW */
+.split-container { flex: 1; display: flex; min-height: 0; }
+.detail-panel {
+  flex: 1; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column; padding: 8px; gap: 6px;
+}
+.panel-label { font-size: 9px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 1px; }
+.detail-stack { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; }
+.pattern-block { flex-shrink: 0; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.pattern-block.selected { border-color: var(--accent); }
+.pattern-header { display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: var(--surface2); }
+.pname { color: var(--accent); font-size: 11px; }
+.pmeta { margin-left: auto; color: var(--text-dim); font-size: 9px; }
+.muted { color: var(--red); font-size: 9px; border: 1px solid currentColor; padding: 0 3px; border-radius: 2px; }
+.grid-wrap { padding: 6px 8px; background: var(--bg); }
+.grid-row { display: flex; align-items: center; gap: 2px; margin-bottom: 2px; }
+.rlabel { width: 26px; text-align: right; padding-right: 4px; color: var(--text-dim); font-size: 9px; flex-shrink: 0; }
+.step { width: 18px; height: 18px; background: #333; border-radius: 2px; flex-shrink: 0; }
+.step.on  { background: var(--accent); }
+.step.dim { background: #1d1d2e; }
+.overview-panel {
+  width: 220px; flex-shrink: 0; border-left: 1px solid var(--border);
+  display: flex; flex-direction: column; padding: 8px; gap: 6px;
+}
+.ov-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+.ov-item {
+  display: flex; align-items: center; gap: 6px; padding: 4px 6px;
+  border-radius: 4px; cursor: pointer; border: 1px solid transparent;
+}
+.ov-item:hover { background: var(--surface2); }
+.ov-item.selected { background: var(--surface2); border-color: var(--accent); }
+.ov-name { flex: 1; color: var(--accent); font-size: 10px; }
+.ov-meta { color: var(--text-dim); font-size: 9px; white-space: nowrap; }
+.density { display: flex; gap: 1px; align-items: center; width: 56px; flex-shrink: 0; }
+.dseg { width: 3px; height: 10px; background: var(--surface2); border-radius: 1px; flex-shrink: 0; }
+.dseg.on { background: var(--filled); }
+
+/* ════════════════════════════ ARRANGER VIEW */
+.arranger { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+
+.arr-main { flex: 1; display: flex; min-height: 0; overflow: hidden; }
+
+/* Track header column */
+.arr-track-headers {
+  width: 180px; flex-shrink: 0;
+  border-right: 1px solid var(--border);
+  display: flex; flex-direction: column;
+}
+.arr-corner {
+  height: 36px; border-bottom: 1px solid var(--border); background: var(--surface);
+  display: flex; align-items: center; padding: 0 10px;
+  color: var(--text-dim); font-size: 9px; text-transform: uppercase; letter-spacing: 1px; flex-shrink: 0;
+}
+.arr-track-row {
+  height: 48px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; padding: 0 8px 0 10px;
+  background: var(--surface); flex-shrink: 0; gap: 0;
+}
+.arr-track-row.auto-row { height: 56px; background: #111118; }
+.arr-track-info { flex: 1; min-width: 0; }
+.arr-tname { color: var(--filled); font-size: 11px; }
+.arr-tinst { color: var(--text-dim); font-size: 9px; margin-top: 1px; }
+.arr-type-badge {
+  font-size: 8px; padding: 1px 5px; border-radius: 2px; margin-top: 2px;
+  display: inline-block; letter-spacing: 0.5px;
+}
+.arr-type-badge.pat  { background: rgba(192,132,252,0.15); color: var(--filled); border: 1px solid rgba(192,132,252,0.3); }
+.arr-type-badge.auto { background: rgba(250,204,21,0.1);  color: #facc15;       border: 1px solid rgba(250,204,21,0.25); }
+.arr-track-btns { display: flex; flex-direction: column; gap: 2px; margin-left: 6px; }
+.arr-btn {
+  font-size: 8px; padding: 1px 4px; border-radius: 2px; cursor: pointer;
+  background: var(--surface2); border: 1px solid var(--border); color: var(--text-dim);
+  font-family: inherit; line-height: 1.4;
+}
+.arr-btn:hover { color: var(--text); border-color: var(--text-dim); }
+.arr-btn.muted  { background: rgba(239,68,68,0.2);  border-color: var(--red);   color: var(--red); }
+.arr-btn.soloed { background: rgba(250,204,21,0.2); border-color: #facc15;      color: #facc15; }
+
+/* Timeline */
+.arr-timeline { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+
+.arr-bar-ruler {
+  height: 36px; display: flex; flex-shrink: 0; position: relative;
+  border-bottom: 1px solid var(--border); background: var(--surface); overflow: hidden;
+}
+.arr-bar-num {
+  width: 80px; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+  color: var(--text-dim); font-size: 9px; border-right: 1px solid var(--border);
+  position: relative; cursor: pointer;
+}
+.arr-bar-num:hover { background: rgba(255,255,255,0.03); color: var(--text); }
+.arr-bar-num.loop-start { border-left: 2px solid #facc15; color: #facc15; }
+.arr-bar-num.loop-end   { border-right: 2px solid #facc15 !important; }
+.loop-bracket {
+  position: absolute; bottom: 0; height: 4px;
+  background: rgba(250,204,21,0.25); border-top: 1px solid rgba(250,204,21,0.5);
+  pointer-events: none;
+}
+.playhead {
+  position: absolute; top: 0; bottom: 0; width: 2px;
+  background: #facc15; opacity: 0.8; pointer-events: none; z-index: 10;
+}
+
+.arr-rows { flex: 1; overflow: auto; position: relative; }
+
+.arr-row {
+  height: 48px; display: flex; border-bottom: 1px solid var(--border);
+  position: relative; flex-shrink: 0;
+}
+.arr-row.auto-row { height: 56px; background: #0e0e16; }
+
+.arr-cell {
+  width: 80px; flex-shrink: 0; height: 100%;
+  border-right: 1px solid var(--border);
+}
+.arr-cell:nth-child(4n) { background: rgba(255,255,255,0.015); }
+
+/* Pattern clips */
+.clip {
+  position: absolute; top: 6px; height: 36px;
+  background: rgb(124 92 191 / 25%); border: 1px solid var(--accent);
+  border-radius: 3px; display: flex; align-items: center; padding: 0 8px; gap: 6px;
+  font-size: 9px; color: var(--text); cursor: pointer; overflow: hidden;
+  white-space: nowrap; user-select: none;
+}
+.clip:hover { background: rgb(124 92 191 / 40%); }
+.clip.selected {
+  background: rgb(192 132 252 / 30%); border-color: var(--filled);
+  box-shadow: 0 0 0 1px var(--filled);
+}
+.clip.alt { background: rgb(96 96 160 / 20%); border-color: #7070c0; }
+.clip.alt:hover { background: rgb(96 96 160 / 35%); }
+.clip.alt.selected { background: rgb(96 96 160 / 35%); border-color: #a0a0e0; box-shadow: 0 0 0 1px #a0a0e0; }
+.clip-name { font-size: 9px; }
+.clip-offset { font-size: 8px; color: var(--text-dim); }
+
+/* Automation row */
+.auto-curve {
+  position: absolute; top: 4px; bottom: 4px; left: 0; right: 0;
+  pointer-events: none;
+}
+
+/* Clip detail strip */
+.clip-detail {
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  padding: 7px 12px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.clip-detail.hidden { display: none; }
+.clip-detail-title {
+  font-size: 9px; color: var(--text-dim);
+  text-transform: uppercase; letter-spacing: 1px;
+  white-space: nowrap;
+}
+.clip-detail-title span { color: var(--filled); margin-left: 4px; }
+.clip-field { display: flex; align-items: center; gap: 5px; }
+.clip-field-label { font-size: 9px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.5px; white-space: nowrap; }
+.clip-field-val {
+  background: var(--surface2); border: 1px solid var(--border); color: var(--text);
+  padding: 2px 6px; border-radius: 3px; font-family: inherit; font-size: 10px;
+  min-width: 60px; text-align: center; display: inline-block;
+}
+.clip-field-val.wide { min-width: 100px; }
+.clip-field-val.narrow { min-width: 44px; }
+
+/* ════════════════════════════ RACK VIEW */
+.rack { flex: 1; display: flex; min-height: 0; }
+
+.rack-sidebar {
+  width: 190px; flex-shrink: 0; border-right: 1px solid var(--border);
+  display: flex; flex-direction: column; padding: 8px; gap: 4px;
+}
+.rack-track-row {
+  display: flex; flex-direction: column; padding: 7px 9px;
+  border-radius: 4px; cursor: pointer; border: 1px solid transparent;
+}
+.rack-track-row.selected { background: var(--surface2); border-color: var(--accent); }
+.rack-track-row:hover:not(.selected) { background: var(--surface2); }
+.rack-tname { color: var(--accent); font-size: 11px; margin-bottom: 2px; }
+.rack-tinst { color: var(--text-dim); font-size: 9px; }
+.rack-new {
+  margin-top: 6px; padding: 6px; text-align: center;
+  border: 1px dashed var(--border); border-radius: 4px;
+  color: var(--text-dim); cursor: pointer; font-size: 10px;
+}
+.rack-new:hover { border-color: var(--accent); color: var(--text); }
+
+.rack-panel {
+  flex: 1; display: flex; flex-direction: column;
+  overflow-y: auto; padding: 14px 18px; gap: 20px;
+}
+.rack-panel-header {
+  display: flex; align-items: center; gap: 10px;
+  padding-bottom: 12px; border-bottom: 1px solid var(--border); flex-shrink: 0;
+}
+.rack-track-label { font-size: 14px; }
+.synth-badge {
+  font-size: 10px; padding: 2px 8px; background: var(--surface2);
+  border: 1px solid var(--accent-dim); border-radius: 3px; color: var(--accent);
+}
+.rack-presets { margin-left: auto; display: flex; gap: 5px; }
+
+.param-section { display: flex; flex-direction: column; gap: 12px; }
+.param-section-label {
+  font-size: 9px; color: var(--text-dim); text-transform: uppercase;
+  letter-spacing: 1px; padding-bottom: 6px; border-bottom: 1px solid var(--border);
+}
+
+/* ── Knob ── */
+.knob-row { display: flex; gap: 20px; flex-wrap: wrap; }
+.knob-wrap { display: flex; flex-direction: column; align-items: center; gap: 5px; }
+.knob-svg { width: 44px; height: 44px; }
+.knob-label { font-size: 9px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.5px; }
+.knob-val { font-size: 10px; color: var(--text); }
+
+/* ── ADSR shape visualizer ── */
+.env-shape {
+  max-width: 260px; height: 52px; margin-top: 10px;
+  background: var(--surface2); border: 1px solid var(--border); border-radius: 4px;
+  overflow: hidden;
+}
+.env-shape-svg { width: 100%; height: 100%; display: block; }
+
+/* ── Filter response curve ── */
+.filter-curve {
+  max-width: 260px; height: 56px; margin-top: 10px;
+  background: var(--surface2); border: 1px solid var(--border); border-radius: 4px;
+  overflow: hidden; position: relative;
+}
+.filter-curve-svg { width: 100%; height: 100%; display: block; }
+.filter-axis-label {
+  position: absolute; bottom: 3px; font-size: 8px; color: var(--text-dim);
+}
+
+/* ── Waveform glyph ── */
+.wave-glyph { width: 44px; height: 22px; flex-shrink: 0; }
+.wave-glyph-wrap { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.wave-glyph-label { font-size: 9px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.5px; }
+
+/* ── Param display (read-only) ── */
+.param-display { display: flex; flex-direction: column; gap: 4px; }
+.param-disp-row {
+  display: flex; align-items: baseline; gap: 0;
+  padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,0.04);
+}
+.param-disp-row:last-child { border-bottom: none; }
+.param-disp-name { width: 100px; font-size: 9px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.5px; flex-shrink: 0; }
+.param-disp-val  { flex: 1; font-size: 11px; color: var(--text); }
+.param-disp-unit { font-size: 9px; color: var(--text-dim); margin-left: 4px; }
+.param-disp-hint {
+  margin-top: 10px; padding: 6px 10px; border-radius: 4px;
+  background: var(--surface2); border-left: 2px solid var(--accent);
+  font-size: 9px; color: var(--text-dim);
+}
+.param-disp-hint code { color: var(--accent); font-family: inherit; }
+
+/* ── Slider with spinner ── */
+.param-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px 24px; }
+.param-row { display: flex; flex-direction: column; gap: 5px; }
+.param-header { display: flex; justify-content: space-between; align-items: baseline; }
+.param-name { font-size: 9px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.5px; }
+
+input[type="range"] {
+  width: 100%; height: 3px; -webkit-appearance: none; appearance: none;
+  background: var(--surface2); border-radius: 2px; outline: none; cursor: pointer;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 11px; height: 11px;
+  border-radius: 50%; background: var(--accent); cursor: pointer;
+}
+
+/* ── Spinner ── */
+.spinner-wrap { display: flex; align-items: center; gap: 0; }
+.spinner-input {
+  background: var(--surface2); color: var(--text); border: 1px solid var(--border);
+  padding: 3px 6px; border-radius: 3px 0 0 3px; font-family: inherit; font-size: 10px;
+  width: 60px; text-align: right; outline: none;
+  -moz-appearance: textfield; appearance: textfield;
+}
+.spinner-input::-webkit-inner-spin-button,
+.spinner-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.spinner-input:focus { border-color: var(--accent); }
+.spinner-btns { display: flex; flex-direction: column; }
+.spinner-btn {
+  background: var(--surface2); color: var(--text-dim); border: 1px solid var(--border);
+  border-left: none; padding: 0 5px; cursor: pointer; font-size: 8px; line-height: 1;
+  height: 13px; display: flex; align-items: center; justify-content: center;
+}
+.spinner-btn:first-child { border-radius: 0 3px 0 0; border-bottom: none; }
+.spinner-btn:last-child  { border-radius: 0 0 3px 0; }
+.spinner-btn:hover { color: var(--text); background: var(--border); }
+.spinner-unit { font-size: 9px; color: var(--text-dim); margin-left: 5px; }
+
+/* ── Toggle ── */
+.toggle-row { display: flex; align-items: center; gap: 10px; }
+.toggle-label { font-size: 9px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.5px; }
+.toggle {
+  position: relative; width: 32px; height: 17px;
+  background: var(--surface2); border: 1px solid var(--border); border-radius: 9px;
+  cursor: pointer; transition: background 0.15s;
+}
+.toggle.on { background: var(--accent-dim); border-color: var(--accent); }
+.toggle::after {
+  content: ''; position: absolute; top: 2px; left: 2px;
+  width: 11px; height: 11px; border-radius: 50%; background: var(--text-dim); transition: all 0.15s;
+}
+.toggle.on::after { left: 17px; background: var(--text); }
+
+/* ── Select ── */
+select.param-select {
+  background: var(--surface2); color: var(--text); border: 1px solid var(--border);
+  padding: 3px 6px; border-radius: 3px; font-family: inherit; font-size: 10px;
+  width: 100%; outline: none;
+}
+select.param-select:focus { border-color: var(--accent); }
+
+/* ── Button group (waveform) ── */
+.btn-group { display: flex; gap: 2px; }
+.btn-group-opt {
+  flex: 1; text-align: center; padding: 4px 0; font-size: 9px;
+  background: var(--surface2); border: 1px solid var(--border); cursor: pointer;
+  color: var(--text-dim); font-family: inherit;
+}
+.btn-group-opt:first-child { border-radius: 3px 0 0 3px; }
+.btn-group-opt:last-child  { border-radius: 0 3px 3px 0; }
+.btn-group-opt.active { background: var(--accent-dim); border-color: var(--accent); color: var(--text); }
+.btn-group-opt:hover:not(.active) { color: var(--text); border-color: var(--border); }
+
+/* ── File input ── */
+.file-row { display: flex; gap: 4px; align-items: center; }
+.file-input {
+  flex: 1; background: var(--surface2); color: var(--text); border: 1px solid var(--border);
+  padding: 4px 7px; border-radius: 3px; font-family: inherit; font-size: 10px; outline: none;
+}
+.file-input:focus { border-color: var(--accent); }
+.file-input.empty { color: var(--text-dim); }
+
+/* ── XY Pad ── */
+.xy-wrap { display: flex; flex-direction: column; gap: 6px; }
+.xy-labels { display: flex; justify-content: space-between; }
+.xy-label { font-size: 9px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.5px; }
+.xy-val   { font-size: 10px; color: var(--text); }
+.xy-pad {
+  width: 100%; height: 100px;
+  background: var(--surface2); border: 1px solid var(--border); border-radius: 4px;
+  position: relative; cursor: crosshair; overflow: hidden;
+}
+.xy-pad::before {
+  content: ''; position: absolute; inset: 0;
+  background:
+    linear-gradient(to right, transparent 0%, rgba(155,89,182,0.08) 100%),
+    linear-gradient(to top,   transparent 0%, rgba(155,89,182,0.08) 100%);
+}
+.xy-grid-h {
+  position: absolute; left: 0; right: 0; border-top: 1px solid var(--border);
+  top: 50%;
+}
+.xy-grid-v {
+  position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--border);
+  left: 50%;
+}
+.xy-dot {
+  position: absolute; width: 10px; height: 10px;
+  border-radius: 50%; background: var(--accent);
+  box-shadow: 0 0 6px var(--accent);
+  transform: translate(-50%, 50%);
+}
+.xy-axis-x {
+  position: absolute; bottom: -18px; left: 0; right: 0;
+  display: flex; justify-content: space-between;
+  font-size: 8px; color: var(--text-dim);
+}
+.xy-axis-y {
+  position: absolute; left: -36px; top: 0; bottom: 0;
+  display: flex; flex-direction: column; justify-content: space-between;
+  font-size: 8px; color: var(--text-dim); text-align: right; width: 32px;
+}
+
+/* ── Command View ── */
+.command-view {
+  border-top: 1px solid var(--border); background: var(--surface);
+  flex-shrink: 0; display: flex; flex-direction: column; height: 130px;
+}
+.cmd-log { flex: 1; overflow-y: auto; padding: 5px 10px; display: flex; flex-direction: column; gap: 1px; }
+.cmd-line { font-size: 10px; color: var(--text-dim); line-height: 1.5; }
+.cmd-line.input { color: var(--text); }
+.cmd-line.ok { color: #5db85d; }
+.cmd-inputs {
+  display: flex; gap: 6px; padding: 6px 10px;
+  border-top: 1px solid var(--border); flex-shrink: 0;
+}
+.cmd-input, .ai-input {
+  flex: 1; background: var(--surface2); border: 1px solid var(--border); color: var(--text);
+  padding: 5px 9px; border-radius: 4px; font-family: inherit; font-size: 11px; outline: none;
+}
+.cmd-input::placeholder, .ai-input::placeholder { color: var(--text-dim); }
+.cmd-input:focus, .ai-input:focus { border-color: var(--accent); }
+</style>
+</head>
+<body>
+
+<!-- ── Transport ── -->
+<div class="transport-bar">
+  <span class="transport-status stopped" id="transport-status">■ stopped</span>
+  <div class="sep"></div>
+  <div class="view-tabs">
+    <div class="view-tab active" data-view="pattern">Pattern</div>
+    <div class="view-tab"        data-view="arranger">Arranger</div>
+    <div class="view-tab"        data-view="rack">Rack</div>
+  </div>
+  <div class="sep"></div>
+  <span class="mode-badge" id="mode-badge">PATTERN</span>
+  <div class="bpm-group">BPM <span class="bpm-val">100</span></div>
+</div>
+
+
+<!-- ════════════════════════════════════ PATTERN VIEW -->
+<div class="view active" id="view-pattern">
+  <div class="split-container">
+    <div class="detail-panel">
+      <div class="panel-label">Detail</div>
+      <div class="detail-stack">
+
+        <div class="pattern-block selected">
+          <div class="pattern-header">
+            <span class="pname">bass_line</span>
+            <span class="muted">MUTED</span>
+            <span class="pmeta">ch0 · 16 steps · bass</span>
+          </div>
+          <div class="grid-wrap">
+            <div class="grid-row">
+              <span class="rlabel">G3</span>
+              <div class="step dim"></div><div class="step"></div><div class="step"></div><div class="step"></div>
+              <div class="step dim"></div><div class="step on"></div><div class="step"></div><div class="step on"></div>
+              <div class="step dim"></div><div class="step"></div><div class="step"></div><div class="step"></div>
+              <div class="step dim"></div><div class="step"></div><div class="step"></div><div class="step"></div>
+            </div>
+            <div class="grid-row">
+              <span class="rlabel">E3</span>
+              <div class="step dim"></div><div class="step"></div><div class="step on"></div><div class="step"></div>
+              <div class="step dim on"></div><div class="step"></div><div class="step"></div><div class="step"></div>
+              <div class="step dim"></div><div class="step on"></div><div class="step"></div><div class="step on"></div>
+              <div class="step dim"></div><div class="step"></div><div class="step"></div><div class="step"></div>
+            </div>
+            <div class="grid-row">
+              <span class="rlabel">C3</span>
+              <div class="step dim on"></div><div class="step"></div><div class="step"></div><div class="step on"></div>
+              <div class="step dim"></div><div class="step"></div><div class="step"></div><div class="step"></div>
+              <div class="step dim on"></div><div class="step"></div><div class="step"></div><div class="step"></div>
+              <div class="step dim on"></div><div class="step"></div><div class="step"></div><div class="step"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="pattern-block">
+          <div class="pattern-header">
+            <span class="pname">lead_line</span>
+            <span class="pmeta">ch1 · 16 steps · lead</span>
+          </div>
+          <div class="grid-wrap">
+            <div class="grid-row">
+              <span class="rlabel">G4</span>
+              <div class="step dim"></div><div class="step"></div><div class="step"></div><div class="step"></div>
+              <div class="step dim"></div><div class="step"></div><div class="step"></div><div class="step"></div>
+              <div class="step dim on"></div><div class="step"></div><div class="step on"></div><div class="step"></div>
+              <div class="step dim"></div><div class="step"></div><div class="step on"></div><div class="step"></div>
+            </div>
+            <div class="grid-row">
+              <span class="rlabel">E4</span>
+              <div class="step dim"></div><div class="step"></div><div class="step"></div><div class="step"></div>
+              <div class="step dim on"></div><div class="step"></div><div class="step"></div><div class="step on"></div>
+              <div class="step dim"></div><div class="step on"></div><div class="step"></div><div class="step"></div>
+              <div class="step dim on"></div><div class="step"></div><div class="step"></div><div class="step"></div>
+            </div>
+            <div class="grid-row">
+              <span class="rlabel">C4</span>
+              <div class="step dim on"></div><div class="step on"></div><div class="step"></div><div class="step"></div>
+              <div class="step dim"></div><div class="step"></div><div class="step on"></div><div class="step"></div>
+              <div class="step dim"></div><div class="step"></div><div class="step"></div><div class="step"></div>
+              <div class="step dim"></div><div class="step"></div><div class="step on"></div><div class="step"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="pattern-block">
+          <div class="pattern-header">
+            <span class="pname">perc_line</span>
+            <span class="pmeta">ch2 · 16 steps · perc</span>
+          </div>
+          <div class="grid-wrap">
+            <div class="grid-row">
+              <span class="rlabel">C5</span>
+              <div class="step dim on"></div><div class="step"></div><div class="step"></div><div class="step"></div>
+              <div class="step dim on"></div><div class="step"></div><div class="step on"></div><div class="step"></div>
+              <div class="step dim on"></div><div class="step"></div><div class="step"></div><div class="step"></div>
+              <div class="step dim on"></div><div class="step"></div><div class="step on"></div><div class="step"></div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <div class="overview-panel">
+      <div class="panel-label">Overview</div>
+      <div class="ov-list">
+        <div class="ov-item selected">
+          <span class="ov-name">bass_line</span>
+          <span class="ov-meta">ch0 16s</span>
+          <div class="density">
+            <div class="dseg on"></div><div class="dseg"></div><div class="dseg on"></div><div class="dseg on"></div>
+            <div class="dseg"></div><div class="dseg on"></div><div class="dseg on"></div><div class="dseg"></div>
+            <div class="dseg on"></div><div class="dseg"></div><div class="dseg on"></div><div class="dseg on"></div>
+          </div>
+        </div>
+        <div class="ov-item">
+          <span class="ov-name">lead_line</span>
+          <span class="ov-meta">ch1 16s</span>
+          <div class="density">
+            <div class="dseg on"></div><div class="dseg on"></div><div class="dseg"></div><div class="dseg on"></div>
+            <div class="dseg"></div><div class="dseg on"></div><div class="dseg on"></div><div class="dseg"></div>
+            <div class="dseg on"></div><div class="dseg on"></div><div class="dseg"></div><div class="dseg on"></div>
+          </div>
+        </div>
+        <div class="ov-item">
+          <span class="ov-name">perc_line</span>
+          <span class="ov-meta">ch2 16s</span>
+          <div class="density">
+            <div class="dseg on"></div><div class="dseg"></div><div class="dseg"></div><div class="dseg on"></div>
+            <div class="dseg"></div><div class="dseg on"></div><div class="dseg"></div><div class="dseg"></div>
+            <div class="dseg on"></div><div class="dseg"></div><div class="dseg on"></div><div class="dseg"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+
+<!-- ════════════════════════════════════ ARRANGER VIEW -->
+<div class="view" id="view-arranger">
+  <div class="arranger">
+    <div class="arr-main">
+
+      <!-- Track header column -->
+      <div class="arr-track-headers">
+        <div class="arr-corner">Track · 16 bars · 4/4</div>
+
+        <div class="arr-track-row">
+          <div class="arr-track-info">
+            <div class="arr-tname">bass</div>
+            <div class="arr-tinst">sine · audio</div>
+            <div><span class="arr-type-badge pat">PATTERN</span></div>
+          </div>
+          <div class="arr-track-btns">
+            <button class="arr-btn">M</button>
+            <button class="arr-btn">S</button>
+          </div>
+        </div>
+
+        <div class="arr-track-row">
+          <div class="arr-track-info">
+            <div class="arr-tname">lead</div>
+            <div class="arr-tinst">subtr · audio</div>
+            <div><span class="arr-type-badge pat">PATTERN</span></div>
+          </div>
+          <div class="arr-track-btns">
+            <button class="arr-btn muted">M</button>
+            <button class="arr-btn">S</button>
+          </div>
+        </div>
+
+        <div class="arr-track-row">
+          <div class="arr-track-info">
+            <div class="arr-tname">perc</div>
+            <div class="arr-tinst">sine · audio</div>
+            <div><span class="arr-type-badge pat">PATTERN</span></div>
+          </div>
+          <div class="arr-track-btns">
+            <button class="arr-btn">M</button>
+            <button class="arr-btn">S</button>
+          </div>
+        </div>
+
+        <div class="arr-track-row auto-row">
+          <div class="arr-track-info">
+            <div class="arr-tname">~cutoff</div>
+            <div class="arr-tinst">lead · cutoff</div>
+            <div><span class="arr-type-badge auto">AUTO</span></div>
+          </div>
+          <div class="arr-track-btns">
+            <button class="arr-btn">M</button>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Timeline -->
+      <div class="arr-timeline">
+
+        <div class="arr-bar-ruler">
+          <div class="playhead" style="left: 162px"></div>
+          <div class="loop-bracket" style="left:80px; width:320px"></div>
+          <div class="arr-bar-num">1</div>
+          <div class="arr-bar-num loop-start">2</div>
+          <div class="arr-bar-num">3</div>
+          <div class="arr-bar-num">4</div>
+          <div class="arr-bar-num loop-end">5</div>
+          <div class="arr-bar-num">6</div>
+          <div class="arr-bar-num">7</div>
+          <div class="arr-bar-num">8</div>
+          <div class="arr-bar-num">9</div>
+          <div class="arr-bar-num">10</div>
+          <div class="arr-bar-num">11</div>
+          <div class="arr-bar-num">12</div>
+          <div class="arr-bar-num">13</div>
+          <div class="arr-bar-num">14</div>
+          <div class="arr-bar-num">15</div>
+          <div class="arr-bar-num">16</div>
+        </div>
+
+        <div class="arr-rows" id="arr-rows">
+
+          <!-- bass row -->
+          <div class="arr-row" id="row-bass">
+            <div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div>
+            <div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div>
+            <div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div>
+            <div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div>
+            <div class="clip selected" style="left:1px;width:318px" data-clip="bass-1"
+                 data-track="bass" data-bar="1" data-pattern="bass_line"
+                 data-start="0" data-end="15" data-len="16" data-vol="1.00" data-pan="0.00" data-sig="4/4">
+              <span class="clip-name">bass_line</span>
+            </div>
+            <div class="clip" style="left:321px;width:318px" data-clip="bass-2"
+                 data-track="bass" data-bar="5" data-pattern="bass_line"
+                 data-start="0" data-end="15" data-len="16" data-vol="1.00" data-pan="0.00" data-sig="4/4">
+              <span class="clip-name">bass_line</span>
+            </div>
+            <div class="clip" style="left:641px;width:318px" data-clip="bass-3"
+                 data-track="bass" data-bar="9" data-pattern="bass_line"
+                 data-start="0" data-end="15" data-len="16" data-vol="1.00" data-pan="0.00" data-sig="4/4">
+              <span class="clip-name">bass_line</span>
+            </div>
+            <div class="clip" style="left:961px;width:158px" data-clip="bass-4"
+                 data-track="bass" data-bar="13" data-pattern="bass_bridge"
+                 data-start="8" data-end="15" data-len="8" data-vol="0.80" data-pan="0.00" data-sig="4/4">
+              <span class="clip-name">bass_b…</span>
+              <span class="clip-offset">s:8</span>
+            </div>
+          </div>
+
+          <!-- lead row -->
+          <div class="arr-row" id="row-lead">
+            <div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div>
+            <div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div>
+            <div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div>
+            <div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div>
+            <div class="clip alt" style="left:161px;width:318px" data-clip="lead-1"
+                 data-track="lead" data-bar="3" data-pattern="lead_line"
+                 data-start="0" data-end="15" data-len="16" data-vol="1.00" data-pan="0.00" data-sig="4/4">
+              <span class="clip-name">lead_line</span>
+            </div>
+            <div class="clip alt" style="left:561px;width:238px" data-clip="lead-2"
+                 data-track="lead" data-bar="8" data-pattern="lead_line"
+                 data-start="0" data-end="11" data-len="12" data-vol="0.90" data-pan="-0.10" data-sig="4/4">
+              <span class="clip-name">lead_line</span>
+            </div>
+            <div class="clip alt" style="left:881px;width:238px" data-clip="lead-3"
+                 data-track="lead" data-bar="12" data-pattern="lead_chorus"
+                 data-start="0" data-end="15" data-len="16" data-vol="1.00" data-pan="0.00" data-sig="4/4">
+              <span class="clip-name">lead_chorus</span>
+            </div>
+          </div>
+
+          <!-- perc row -->
+          <div class="arr-row" id="row-perc">
+            <div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div>
+            <div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div>
+            <div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div>
+            <div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div>
+            <div class="clip" style="left:1px;width:158px" data-clip="perc-1"
+                 data-track="perc" data-bar="1" data-pattern="perc_line"
+                 data-start="0" data-end="7" data-len="8" data-vol="1.00" data-pan="0.00" data-sig="4/4"><span class="clip-name">perc_line</span></div>
+            <div class="clip" style="left:161px;width:158px" data-clip="perc-2"
+                 data-track="perc" data-bar="3" data-pattern="perc_line"
+                 data-start="0" data-end="7" data-len="8" data-vol="1.00" data-pan="0.00" data-sig="4/4"><span class="clip-name">perc_line</span></div>
+            <div class="clip" style="left:481px;width:318px" data-clip="perc-3"
+                 data-track="perc" data-bar="7" data-pattern="perc_line"
+                 data-start="0" data-end="15" data-len="16" data-vol="1.00" data-pan="0.00" data-sig="4/4"><span class="clip-name">perc_line</span></div>
+            <div class="clip" style="left:881px;width:238px" data-clip="perc-4"
+                 data-track="perc" data-bar="12" data-pattern="perc_line"
+                 data-start="0" data-end="11" data-len="12" data-vol="0.75" data-pan="0.00" data-sig="4/4"><span class="clip-name">perc_line</span></div>
+          </div>
+
+          <!-- automation row -->
+          <div class="arr-row auto-row">
+            <div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div>
+            <div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div>
+            <div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div>
+            <div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div><div class="arr-cell"></div>
+            <svg class="auto-curve" viewBox="0 0 1280 48" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="autoGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#facc15" stop-opacity="0.3"/>
+                  <stop offset="100%" stop-color="#facc15" stop-opacity="0.0"/>
+                </linearGradient>
+              </defs>
+              <!-- fill area under curve -->
+              <path d="M 0 48 L 0 36 C 80 36 120 30 200 20 C 280 10 320 8 400 8 C 480 8 520 28 600 32 C 680 36 720 36 800 28 C 880 20 920 10 1000 8 C 1080 6 1120 24 1280 30 L 1280 48 Z"
+                    fill="url(#autoGrad)"/>
+              <!-- curve line -->
+              <path d="M 0 36 C 80 36 120 30 200 20 C 280 10 320 8 400 8 C 480 8 520 28 600 32 C 680 36 720 36 800 28 C 880 20 920 10 1000 8 C 1080 6 1120 24 1280 30"
+                    fill="none" stroke="#facc15" stroke-width="1.5" stroke-opacity="0.8"/>
+              <!-- keyframe dots -->
+              <circle cx="0"    cy="36" r="3" fill="#facc15"/>
+              <circle cx="200"  cy="20" r="3" fill="#facc15"/>
+              <circle cx="400"  cy="8"  r="3" fill="#facc15"/>
+              <circle cx="600"  cy="32" r="3" fill="#facc15"/>
+              <circle cx="800"  cy="28" r="3" fill="#facc15"/>
+              <circle cx="1000" cy="8"  r="3" fill="#facc15"/>
+              <circle cx="1280" cy="30" r="3" fill="#facc15"/>
+            </svg>
+          </div>
+
+        </div><!-- arr-rows -->
+      </div><!-- arr-timeline -->
+    </div><!-- arr-main -->
+
+    <!-- Clip detail strip — shown when a clip is selected -->
+    <div class="clip-detail" id="clip-detail">
+      <span class="clip-detail-title">CLIP<span id="cd-title">bass · bar 1 · bass_line</span></span>
+      <div class="clip-field">
+        <span class="clip-field-label">Pattern</span>
+        <span class="clip-field-val wide" id="cd-pattern">bass_line</span>
+      </div>
+      <div class="clip-field">
+        <span class="clip-field-label">Start</span>
+        <span class="clip-field-val narrow" id="cd-start">0</span>
+        <span style="font-size:9px;color:var(--text-dim)">step</span>
+      </div>
+      <div class="clip-field">
+        <span class="clip-field-label">End</span>
+        <span class="clip-field-val narrow" id="cd-end">15</span>
+        <span style="font-size:9px;color:var(--text-dim)">step</span>
+      </div>
+      <div class="clip-field">
+        <span class="clip-field-label">Len</span>
+        <span class="clip-field-val narrow" id="cd-len">16</span>
+        <span style="font-size:9px;color:var(--text-dim)">steps</span>
+      </div>
+      <div class="clip-field">
+        <span class="clip-field-label">Vol</span>
+        <span class="clip-field-val narrow" id="cd-vol">1.00</span>
+      </div>
+      <div class="clip-field">
+        <span class="clip-field-label">Pan</span>
+        <span class="clip-field-val narrow" id="cd-pan">0.00</span>
+      </div>
+      <div class="clip-field">
+        <span class="clip-field-label">Sig</span>
+        <span class="clip-field-val narrow" id="cd-sig">4/4</span>
+      </div>
+      <span class="clip-disp-hint" style="font-size:9px;color:var(--text-dim);margin-left:8px">
+        edit: <code style="color:var(--accent)">clip bass 1 vol 0.8</code>
+      </span>
+    </div>
+
+  </div><!-- arranger -->
+</div>
+
+
+<!-- ════════════════════════════════════ RACK VIEW -->
+<div class="view" id="view-rack">
+  <div class="rack">
+
+    <div class="rack-sidebar">
+      <div class="panel-label" style="margin-bottom:4px">Tracks</div>
+      <div class="rack-track-row selected" data-track="bass"    data-panel="sine">
+        <div class="rack-tname">bass</div>
+        <div class="rack-tinst">sine · audio · 0.65</div>
+      </div>
+      <div class="rack-track-row" data-track="lead" data-panel="subtr">
+        <div class="rack-tname">lead</div>
+        <div class="rack-tinst">subtr · audio · 0.50</div>
+      </div>
+      <div class="rack-track-row" data-track="perc" data-panel="sine-perc">
+        <div class="rack-tname">perc</div>
+        <div class="rack-tinst">sine · audio · 0.70</div>
+      </div>
+      <div class="rack-track-row" data-track="pad" data-panel="sampler">
+        <div class="rack-tname">pad</div>
+        <div class="rack-tinst">sampler · audio · 0.80</div>
+      </div>
+    </div>
+
+    <!-- ── SINE panel (bass) ── -->
+    <div class="rack-panel" id="panel-sine">
+      <div class="rack-panel-header">
+        <span class="rack-track-label">bass</span>
+        <span class="synth-badge">sine</span>
+      </div>
+
+      <div class="param-section">
+        <div class="param-section-label">Amp Envelope</div>
+        <div class="knob-row">
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 9 35 A 15 15 0 0 1 10.5 16" fill="none" stroke="#c084fc" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#c084fc" stroke-width="2" stroke-linecap="round" transform="rotate(-130 22 22)"/>
+            </svg>
+            <span class="knob-label">Attack</span>
+            <span class="knob-val">0.01s</span>
+          </div>
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 9 35 A 15 15 0 0 1 17 11.5" fill="none" stroke="#c084fc" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#c084fc" stroke-width="2" stroke-linecap="round" transform="rotate(-80 22 22)"/>
+            </svg>
+            <span class="knob-label">Decay</span>
+            <span class="knob-val">0.15s</span>
+          </div>
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 9 35 A 15 15 0 0 1 22 7" fill="none" stroke="#c084fc" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#c084fc" stroke-width="2" stroke-linecap="round" transform="rotate(0 22 22)"/>
+            </svg>
+            <span class="knob-label">Sustain</span>
+            <span class="knob-val">0.50</span>
+          </div>
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 9 35 A 15 15 0 0 1 27 11.5" fill="none" stroke="#c084fc" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#c084fc" stroke-width="2" stroke-linecap="round" transform="rotate(60 22 22)"/>
+            </svg>
+            <span class="knob-label">Release</span>
+            <span class="knob-val">0.25s</span>
+          </div>
+        </div>
+        <!-- ADSR shape: attack=0.01 decay=0.15 sustain=0.5 release=0.25 -->
+        <div class="env-shape">
+          <svg class="env-shape-svg" viewBox="0 0 200 50" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="envGradBass" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#c084fc" stop-opacity="0.3"/>
+                <stop offset="100%" stop-color="#c084fc" stop-opacity="0.0"/>
+              </linearGradient>
+            </defs>
+            <path d="M 0,48 L 4,4 L 44,26 L 130,26 L 180,48 L 200,48 L 0,48 Z" fill="url(#envGradBass)"/>
+            <path d="M 0,48 L 4,4 L 44,26 L 130,26 L 180,48" fill="none" stroke="#c084fc" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+      </div>
+
+      <div class="param-section">
+        <div class="param-section-label">Output</div>
+        <div class="param-display" style="max-width:280px">
+          <div class="param-disp-row"><span class="param-disp-name">Volume</span><span class="param-disp-val">0.65</span></div>
+        </div>
+      </div>
+
+      <div class="param-disp-hint">
+        change with <code>@bass set attack 0.05</code> &nbsp;·&nbsp; or in rack mode just <code>set attack 0.05</code> &nbsp;·&nbsp; save preset: <code>@bass preset save mellow</code>
+      </div>
+    </div>
+
+    <!-- ── SUBTR panel (lead) ── -->
+    <div class="rack-panel" id="panel-subtr" style="display:none">
+      <div class="rack-panel-header">
+        <span class="rack-track-label">lead</span>
+        <span class="synth-badge">subtr</span>
+      </div>
+
+      <div class="param-section">
+        <div class="param-section-label">Oscillator</div>
+        <div class="param-display" style="max-width:280px">
+          <div class="param-disp-row">
+            <span class="param-disp-name">Wave</span>
+            <span class="param-disp-val" style="display:flex;align-items:center;gap:10px;">
+              saw
+              <!-- sawtooth glyph -->
+              <svg class="wave-glyph" viewBox="0 0 44 22" xmlns="http://www.w3.org/2000/svg">
+                <path d="M 2,20 L 18,3 L 18,20 L 34,3 L 34,20" fill="none" stroke="#c084fc" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+          </div>
+          <div class="param-disp-row"><span class="param-disp-name">Detune</span><span class="param-disp-val">5<span class="param-disp-unit">cents</span></span></div>
+        </div>
+      </div>
+
+      <div class="param-section">
+        <div class="param-section-label">Filter</div>
+        <div class="param-display" style="max-width:280px">
+          <div class="param-disp-row"><span class="param-disp-name">Cutoff</span><span class="param-disp-val">800<span class="param-disp-unit">Hz</span></span></div>
+          <div class="param-disp-row"><span class="param-disp-name">Resonance</span><span class="param-disp-val">0.20</span></div>
+          <div class="param-disp-row"><span class="param-disp-name">Env Amt</span><span class="param-disp-val">0.60</span></div>
+        </div>
+        <!-- filter response: cutoff=800Hz resonance=0.2 — gentle peak, 12dB/oct rolloff -->
+        <div class="filter-curve">
+          <svg class="filter-curve-svg" viewBox="0 0 200 54" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="filterGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#7c5cbf" stop-opacity="0.3"/>
+                <stop offset="100%" stop-color="#7c5cbf" stop-opacity="0.0"/>
+              </linearGradient>
+            </defs>
+            <path d="M 0,12 L 90,12 C 96,12 100,6 106,14 C 116,26 140,42 200,50 L 200,54 L 0,54 Z" fill="url(#filterGrad)"/>
+            <path d="M 0,12 L 90,12 C 96,12 100,6 106,14 C 116,26 140,42 200,50" fill="none" stroke="#7c5cbf" stroke-width="1.5" stroke-linecap="round"/>
+            <!-- cutoff marker -->
+            <line x1="103" y1="6" x2="103" y2="50" stroke="#7c5cbf" stroke-width="0.5" stroke-dasharray="2,3" stroke-opacity="0.5"/>
+            <text x="105" y="11" font-size="7" fill="#7c5cbf" opacity="0.7" font-family="monospace">800Hz</text>
+          </svg>
+          <span class="filter-axis-label" style="left:4px">20</span>
+          <span class="filter-axis-label" style="right:4px">20k</span>
+        </div>
+      </div>
+
+      <div class="param-section">
+        <div class="param-section-label">Amp Envelope</div>
+        <div class="knob-row">
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 9 35 A 15 15 0 0 1 10.5 16" fill="none" stroke="#c084fc" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#c084fc" stroke-width="2" stroke-linecap="round" transform="rotate(-130 22 22)"/>
+            </svg>
+            <span class="knob-label">Attack</span><span class="knob-val">0.01s</span>
+          </div>
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 9 35 A 15 15 0 0 1 18 11" fill="none" stroke="#c084fc" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#c084fc" stroke-width="2" stroke-linecap="round" transform="rotate(-70 22 22)"/>
+            </svg>
+            <span class="knob-label">Decay</span><span class="knob-val">0.25s</span>
+          </div>
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 9 35 A 15 15 0 0 1 23 7" fill="none" stroke="#c084fc" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#c084fc" stroke-width="2" stroke-linecap="round" transform="rotate(10 22 22)"/>
+            </svg>
+            <span class="knob-label">Sustain</span><span class="knob-val">0.40</span>
+          </div>
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 9 35 A 15 15 0 0 1 27 11.5" fill="none" stroke="#c084fc" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#c084fc" stroke-width="2" stroke-linecap="round" transform="rotate(60 22 22)"/>
+            </svg>
+            <span class="knob-label">Release</span><span class="knob-val">0.30s</span>
+          </div>
+        </div>
+        <!-- ADSR shape: attack=0.01 decay=0.25 sustain=0.4 release=0.3 -->
+        <div class="env-shape">
+          <svg class="env-shape-svg" viewBox="0 0 200 50" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="envGradLead" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#c084fc" stop-opacity="0.3"/>
+                <stop offset="100%" stop-color="#c084fc" stop-opacity="0.0"/>
+              </linearGradient>
+            </defs>
+            <path d="M 0,48 L 4,4 L 52,30 L 130,30 L 182,48 L 200,48 L 0,48 Z" fill="url(#envGradLead)"/>
+            <path d="M 0,48 L 4,4 L 52,30 L 130,30 L 182,48" fill="none" stroke="#c084fc" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+      </div>
+
+      <div class="param-section">
+        <div class="param-section-label">Filter Envelope</div>
+        <div class="knob-row">
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 9 35 A 15 15 0 0 1 10.5 16" fill="none" stroke="#7c5cbf" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#7c5cbf" stroke-width="2" stroke-linecap="round" transform="rotate(-130 22 22)"/>
+            </svg>
+            <span class="knob-label">Attack</span><span class="knob-val">0.01s</span>
+          </div>
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 9 35 A 15 15 0 0 1 19 10.5" fill="none" stroke="#7c5cbf" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#7c5cbf" stroke-width="2" stroke-linecap="round" transform="rotate(-60 22 22)"/>
+            </svg>
+            <span class="knob-label">Decay</span><span class="knob-val">0.20s</span>
+          </div>
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 9 35 A 15 15 0 0 1 12 13.5" fill="none" stroke="#7c5cbf" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#7c5cbf" stroke-width="2" stroke-linecap="round" transform="rotate(-110 22 22)"/>
+            </svg>
+            <span class="knob-label">Sustain</span><span class="knob-val">0.10</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="param-section">
+        <div class="param-section-label">Output</div>
+        <div class="param-display" style="max-width:280px">
+          <div class="param-disp-row"><span class="param-disp-name">Volume</span><span class="param-disp-val">0.50</span></div>
+        </div>
+      </div>
+
+      <div class="param-disp-hint">
+        change with <code>@lead set cutoff 1200 resonance 0.4</code> &nbsp;·&nbsp; or in rack mode <code>set cutoff 1200</code> &nbsp;·&nbsp; save preset: <code>@lead preset save warm_saw</code>
+      </div>
+    </div>
+
+    <!-- ── SINE-PERC panel ── -->
+    <div class="rack-panel" id="panel-sine-perc" style="display:none">
+      <div class="rack-panel-header">
+        <span class="rack-track-label">perc</span>
+        <span class="synth-badge">sine</span>
+      </div>
+      <div class="param-section">
+        <div class="param-section-label">Amp Envelope</div>
+        <div class="knob-row">
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 9 35 A 15 15 0 0 1 9.2 33" fill="none" stroke="#c084fc" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#c084fc" stroke-width="2" stroke-linecap="round" transform="rotate(-148 22 22)"/>
+            </svg>
+            <span class="knob-label">Attack</span><span class="knob-val">0.001s</span>
+          </div>
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 9 35 A 15 15 0 0 1 12 13.5" fill="none" stroke="#c084fc" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#c084fc" stroke-width="2" stroke-linecap="round" transform="rotate(-110 22 22)"/>
+            </svg>
+            <span class="knob-label">Decay</span><span class="knob-val">0.06s</span>
+          </div>
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#c084fc" stroke-width="2" stroke-linecap="round" transform="rotate(-150 22 22)"/>
+            </svg>
+            <span class="knob-label">Sustain</span><span class="knob-val">0.00</span>
+          </div>
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 9 35 A 15 15 0 0 1 10.8 15" fill="none" stroke="#c084fc" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#c084fc" stroke-width="2" stroke-linecap="round" transform="rotate(-120 22 22)"/>
+            </svg>
+            <span class="knob-label">Release</span><span class="knob-val">0.04s</span>
+          </div>
+        </div>
+        <!-- ADSR shape: attack=0.001 decay=0.06 sustain=0 release=0.04 — sharp percussive spike -->
+        <div class="env-shape">
+          <svg class="env-shape-svg" viewBox="0 0 200 50" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="envGradPerc" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#c084fc" stop-opacity="0.3"/>
+                <stop offset="100%" stop-color="#c084fc" stop-opacity="0.0"/>
+              </linearGradient>
+            </defs>
+            <path d="M 0,48 L 3,4 L 32,48 L 200,48 L 0,48 Z" fill="url(#envGradPerc)"/>
+            <path d="M 0,48 L 3,4 L 32,48" fill="none" stroke="#c084fc" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+      </div>
+      <div class="param-section">
+        <div class="param-section-label">Output</div>
+        <div class="param-display" style="max-width:280px">
+          <div class="param-disp-row"><span class="param-disp-name">Volume</span><span class="param-disp-val">0.70</span></div>
+        </div>
+      </div>
+
+      <div class="param-disp-hint">
+        change with <code>@perc set decay 0.08 release 0.05</code> &nbsp;·&nbsp; or in rack mode <code>set decay 0.08</code>
+      </div>
+    </div>
+
+    <!-- ── SAMPLER panel (pad) ── -->
+    <div class="rack-panel" id="panel-sampler" style="display:none">
+      <div class="rack-panel-header">
+        <span class="rack-track-label">pad</span>
+        <span class="synth-badge">sampler</span>
+      </div>
+
+      <div class="param-section">
+        <div class="param-section-label">Sample</div>
+        <div class="param-display" style="max-width:420px">
+          <div class="param-disp-row"><span class="param-disp-name">File</span><span class="param-disp-val" style="color:var(--text-dim)">/samples/pad_c4.wav</span></div>
+          <div class="param-disp-row"><span class="param-disp-name">Pitch</span><span class="param-disp-val">0<span class="param-disp-unit">semitones</span></span></div>
+          <div class="param-disp-row"><span class="param-disp-name">Loop</span><span class="param-disp-val" style="color:var(--green)">on</span></div>
+        </div>
+      </div>
+
+      <div class="param-section">
+        <div class="param-section-label">Region</div>
+        <div class="param-display" style="max-width:280px">
+          <div class="param-disp-row"><span class="param-disp-name">Start</span><span class="param-disp-val">0.00</span></div>
+          <div class="param-disp-row"><span class="param-disp-name">End</span><span class="param-disp-val">1.00</span></div>
+        </div>
+      </div>
+
+      <div class="param-section">
+        <div class="param-section-label">Amp Envelope</div>
+        <div class="knob-row">
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 9 35 A 15 15 0 0 1 9.2 33" fill="none" stroke="#c084fc" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#c084fc" stroke-width="2" stroke-linecap="round" transform="rotate(-148 22 22)"/>
+            </svg>
+            <span class="knob-label">Attack</span><span class="knob-val">0.002s</span>
+          </div>
+          <div class="knob-wrap">
+            <svg class="knob-svg" viewBox="0 0 44 44">
+              <path d="M 9 35 A 15 15 0 1 1 35 35" fill="none" stroke="#3a3a50" stroke-width="3" stroke-linecap="round"/>
+              <path d="M 9 35 A 15 15 0 0 1 14 12" fill="none" stroke="#c084fc" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="22" cy="22" r="7" fill="#2a2a3e" stroke="#3a3a50" stroke-width="1.5"/>
+              <line x1="22" y1="22" x2="22" y2="16" stroke="#c084fc" stroke-width="2" stroke-linecap="round" transform="rotate(-100 22 22)"/>
+            </svg>
+            <span class="knob-label">Release</span><span class="knob-val">0.15s</span>
+          </div>
+        </div>
+        <!-- ENV shape: attack=0.002 (near-instant), long sustain, release=0.15 — gate shape -->
+        <div class="env-shape">
+          <svg class="env-shape-svg" viewBox="0 0 200 50" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="envGradSampler" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#c084fc" stop-opacity="0.3"/>
+                <stop offset="100%" stop-color="#c084fc" stop-opacity="0.0"/>
+              </linearGradient>
+            </defs>
+            <path d="M 0,48 L 3,4 L 140,4 L 170,48 L 200,48 L 0,48 Z" fill="url(#envGradSampler)"/>
+            <path d="M 0,48 L 3,4 L 140,4 L 170,48" fill="none" stroke="#c084fc" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+      </div>
+
+      <div class="param-section">
+        <div class="param-section-label">Output</div>
+        <div class="param-display" style="max-width:280px">
+          <div class="param-disp-row"><span class="param-disp-name">Volume</span><span class="param-disp-val">0.80</span></div>
+        </div>
+      </div>
+
+      <div class="param-disp-hint">
+        change with <code>@pad set file /samples/kick.wav</code> &nbsp;·&nbsp; <code>@pad set loop off pitch -2</code>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+
+<!-- ════════════════════════════════════ COMMAND VIEW -->
+<div class="command-view">
+  <div class="cmd-log"></div>
+  <div class="cmd-inputs">
+    <input class="cmd-input" placeholder="/ direct command...">
+    <input class="ai-input"  placeholder="✦ describe what you want...">
+  </div>
+</div>
+
+
+<script>
+  // ── Mode-aware command log examples ─────────────────────────────────────
+  const modeLogs = {
+    pattern: [
+      { cls: 'ok',    text: '✓ Loaded examples/audio_demo.json — 3 patterns, 100 BPM' },
+      { cls: 'input', text: '> put bass_line 0 C3 110 2' },
+      { cls: 'ok',    text: '✓ bass_line step 0 → C3 vel=110 gate=2' },
+      { cls: 'input', text: '> euclid bass_line 5 16' },
+      { cls: 'ok',    text: '✓ bass_line — euclidean 5 hits across 16 steps' },
+    ],
+    arranger: [
+      { cls: 'ok',    text: '✓ Arrange mode — commands operate on clips and measures' },
+      { cls: 'input', text: '> put bass 1-4 bass_line' },
+      { cls: 'ok',    text: '✓ bass: bars 1–4 → bass_line' },
+      { cls: 'input', text: '> clip bass 4 vol 0.8' },
+      { cls: 'ok',    text: '✓ bass bar 4 clip volume → 0.80' },
+      { cls: 'input', text: '> mute lead 3' },
+      { cls: 'ok',    text: '✓ lead bar 3 muted' },
+    ],
+    rack: [
+      { cls: 'ok',    text: '✓ Rack mode — track selected: lead' },
+      { cls: 'input', text: '> set cutoff 1200' },
+      { cls: 'ok',    text: '✓ lead · cutoff → 1200 Hz' },
+      { cls: 'input', text: '> set attack 0.01 decay 0.3 resonance 0.5' },
+      { cls: 'ok',    text: '✓ lead · attack=0.01  decay=0.30  resonance=0.50' },
+      { cls: 'input', text: '> preset save warm_saw' },
+      { cls: 'ok',    text: '✓ Preset saved: lead/warm_saw' },
+    ],
+  };
+
+  const modeLabels = { pattern: 'PATTERN', arranger: 'ARRANGE', rack: 'RACK' };
+
+  function renderLog(mode) {
+    const log = document.querySelector('.cmd-log');
+    while (log.firstChild) { log.removeChild(log.firstChild); }
+    (modeLogs[mode] || []).forEach(function(entry) {
+      const div = document.createElement('div');
+      div.className = 'cmd-line ' + entry.cls;
+      div.textContent = entry.text;
+      log.appendChild(div);
+    });
+    log.scrollTop = log.scrollHeight;
+  }
+
+  // ── View tabs ─────────────────────────────────────────────────────────────
+  document.querySelectorAll('.view-tab').forEach(function(tab) {
+    tab.addEventListener('click', function() {
+      document.querySelectorAll('.view-tab').forEach(function(t) { t.classList.remove('active'); });
+      document.querySelectorAll('.view').forEach(function(v) { v.classList.remove('active'); });
+      tab.classList.add('active');
+      document.getElementById('view-' + tab.dataset.view).classList.add('active');
+      var mode = tab.dataset.view;
+      document.getElementById('mode-badge').textContent = modeLabels[mode] || mode.toUpperCase();
+      renderLog(mode);
+    });
+  });
+
+  // ── Clip selection → detail strip ─────────────────────────────────────────
+  var detailEl = document.getElementById('clip-detail');
+
+  function selectClip(clip) {
+    document.querySelectorAll('.clip').forEach(function(c) { c.classList.remove('selected'); });
+    clip.classList.add('selected');
+    var d = clip.dataset;
+    detailEl.classList.remove('hidden');
+    document.getElementById('cd-title').textContent   = d.track + ' \u00b7 bar ' + d.bar + ' \u00b7 ' + d.pattern;
+    document.getElementById('cd-pattern').textContent = d.pattern;
+    document.getElementById('cd-start').textContent   = d.start;
+    document.getElementById('cd-end').textContent     = d.end;
+    document.getElementById('cd-len').textContent     = d.len;
+    document.getElementById('cd-vol').textContent     = d.vol;
+    document.getElementById('cd-pan').textContent     = d.pan;
+    document.getElementById('cd-sig').textContent     = d.sig;
+  }
+
+  document.querySelectorAll('.clip').forEach(function(clip) {
+    clip.addEventListener('click', function(e) {
+      e.stopPropagation();
+      selectClip(clip);
+    });
+  });
+
+  document.querySelectorAll('.arr-row').forEach(function(row) {
+    row.addEventListener('click', function(e) {
+      if (!e.target.closest('.clip')) {
+        document.querySelectorAll('.clip').forEach(function(c) { c.classList.remove('selected'); });
+        detailEl.classList.add('hidden');
+      }
+    });
+  });
+
+  // ── Rack track selection ───────────────────────────────────────────────────
+  document.querySelectorAll('.rack-track-row').forEach(function(row) {
+    row.addEventListener('click', function() {
+      document.querySelectorAll('.rack-track-row').forEach(function(r) { r.classList.remove('selected'); });
+      row.classList.add('selected');
+      document.querySelectorAll('.rack-panel').forEach(function(p) { p.style.display = 'none'; });
+      var panel = document.getElementById('panel-' + row.dataset.panel);
+      if (panel) { panel.style.display = 'flex'; }
+    });
+  });
+
+  // ── Init ───────────────────────────────────────────────────────────────────
+  renderLog('pattern');
+</script>
+</body>
+</html>
