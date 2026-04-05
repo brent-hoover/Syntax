@@ -906,6 +906,40 @@ function sequencer() {
             return Math.min(Math.max(value, 0), 1);
         },
 
+        isKitPatch() {
+            if (!this.rackTrack || !this.tracks[this.rackTrack]) return false;
+            const patch = this.tracks[this.rackTrack].patch;
+            return Object.values(patch).some((v) => typeof v === 'object' && v !== null);
+        },
+
+        kitSounds() {
+            if (!this.rackTrack || !this.tracks[this.rackTrack]) return [];
+            const patch = this.tracks[this.rackTrack].patch;
+            return Object.entries(patch)
+                .filter(([, v]) => typeof v === 'object' && v !== null)
+                .map(([name, slot]) => ({ name, ...slot }));
+        },
+
+        kitSoundSummary(slot) {
+            const skip = new Set([
+                'engine',
+                'file',
+                'volume',
+                'pan',
+                'attack',
+                'cutoff',
+                'resonance',
+            ]);
+            const parts = [];
+            for (const [k, v] of Object.entries(slot)) {
+                if (k === 'name' || skip.has(k)) continue;
+                if (typeof v === 'number')
+                    parts.push(k + '=' + (v < 1 && v !== 0 ? v.toFixed(3) : Number(v.toFixed(2))));
+                else if (typeof v === 'string' && v) parts.push(k + '=' + v);
+            }
+            return parts.join('  ');
+        },
+
         knobArc(value, paramName) {
             const t = this.normParam(value, paramName);
             const startAngle = -135;
@@ -1003,10 +1037,7 @@ function sequencer() {
             }
             const measure = Math.floor(step / ms);
             const stepInMeasure = step % ms;
-            return (
-                measure * this.barWidth +
-                (stepInMeasure / ms) * this.barWidth
-            );
+            return measure * this.barWidth + (stepInMeasure / ms) * this.barWidth;
         },
 
         rackAdsrPath() {

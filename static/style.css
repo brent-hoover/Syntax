@@ -1075,6 +1075,50 @@ main {
     font-size: 11px;
 }
 
+/* ── Rack Kit Grid (drum patches) ── */
+.rack-kit-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.rack-kit-slot {
+    width: 140px;
+    padding: 6px 8px;
+    background: rgba(255 255 255 / 2%);
+    border: 1px solid rgba(255 255 255 / 5%);
+    border-radius: 4px;
+}
+
+.rack-kit-slot-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 3px;
+}
+
+.rack-kit-slot-name {
+    color: var(--filled);
+    font-family: monospace;
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.rack-kit-slot-engine {
+    color: var(--text-dim);
+    font-family: monospace;
+    font-size: 9px;
+}
+
+.rack-kit-slot-params {
+    color: var(--text-dim);
+    font-family: monospace;
+    font-size: 9px;
+    line-height: 1.4;
+}
+
 .rack-empty,
 .rack-params-empty {
     color: var(--text-dim);

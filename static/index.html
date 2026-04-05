@@ -324,8 +324,8 @@
                             </svg>
                         </div>
                     </div>
-                    <!-- Param grid -->
-                    <div class="rack-param-grid">
+                    <!-- Param grid (flat synths) -->
+                    <div class="rack-param-grid" x-show="!isKitPatch()">
                         <template
                             x-for="(value, param) in (rackTrack && tracks[rackTrack] ? tracks[rackTrack].patch : {})"
                             :key="param"
@@ -355,6 +355,21 @@
                                     class="rack-param-value"
                                     x-text="typeof value === 'number' ? value.toFixed(value < 1 && value !== 0 ? 3 : 1) : value"
                                 ></span>
+                            </div>
+                        </template>
+                    </div>
+                    <!-- Kit grid (drum synths) -->
+                    <div class="rack-kit-grid" x-show="isKitPatch()">
+                        <template x-for="slot in kitSounds()" :key="slot.name">
+                            <div class="rack-kit-slot">
+                                <div class="rack-kit-slot-header">
+                                    <span class="rack-kit-slot-name" x-text="slot.name"></span>
+                                    <span class="rack-kit-slot-engine" x-text="slot.engine"></span>
+                                </div>
+                                <div
+                                    class="rack-kit-slot-params"
+                                    x-text="kitSoundSummary(slot)"
+                                ></div>
                             </div>
                         </template>
                     </div>
