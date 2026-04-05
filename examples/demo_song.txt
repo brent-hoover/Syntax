@@ -15,9 +15,16 @@ mktrack pad audio
 
 # --- Configure Track Instruments and Patches ---
 
-# Drums: sine with very percussive envelope
-instrument drums sine
-@sine set drums attack 0.001 decay 0.07 sustain 0.0 release 0.04 volume 0.85
+# Drums: 808-style drum synth (auto-populates default kit)
+instrument drums drum
+# Tweak kick: longer decay, more click for punch
+@drums kit kick decay 0.5 click 0.7
+# Tweak snare: tighter, more noise
+@drums kit snare decay 0.15 noise_mix 0.7
+# Tweak hihat: slightly panned right
+@drums kit hihat pan 0.25
+# Open hat panned left to spread the stereo field
+@drums kit ohh pan -0.2
 
 # Bass: sine with punchy envelope
 instrument bass sine
@@ -37,50 +44,53 @@ instrument pad subtr
 
 # --- Drum Patterns ---
 
-# drums_intro — sparse kick + knock
+# drums_intro — sparse, tension-building: kick + rimshot ticks + claves accent
 new drums_intro 16 0
 assign drums_intro drums
-put drums_intro 0 C2 120 1
-put drums_intro 8 C2 110 1
-put drums_intro 12 C3 95 1
+put drums_intro 0 kick 120 1
+put drums_intro 4 rimshot 65 1
+put drums_intro 8 kick 108 1
+put drums_intro 12 claves 85 1
+put drums_intro 14 rimshot 60 1
 
-# drums_main — four-on-floor + snare + hihats
+# drums_main — driving groove: kick, snare backbeat, off-beat hihats
 new drums_main 16 0
 assign drums_main drums
-put drums_main 0 C2 120 1
-put drums_main 2 C4 68 1
-put drums_main 4 C2 105 1
-put drums_main 4 C3 112 1
-put drums_main 6 C4 65 1
-put drums_main 8 C2 115 1
-put drums_main 10 C4 72 1
-put drums_main 12 C2 105 1
-put drums_main 12 C3 110 1
-put drums_main 14 C4 68 1
-put drums_main 15 C2 80 1
+put drums_main 0 kick 120 1
+put drums_main 2 hihat 68 1
+put drums_main 4 kick 105 1
+put drums_main 4 snare 112 1
+put drums_main 6 hihat 65 1
+put drums_main 8 kick 115 1
+put drums_main 10 hihat 72 1
+put drums_main 12 kick 105 1
+put drums_main 12 snare 110 1
+put drums_main 14 hihat 68 1
+put drums_main 15 kick 80 1
 
-# drums_chorus — 16th-note hihats, energetic
+# drums_chorus — 16th hihats, clap layers, open hat accents, crash on 1
 new drums_chorus 16 0
 assign drums_chorus drums
-put drums_chorus 0 C2 122 1
-put drums_chorus 1 C4 55 1
-put drums_chorus 2 C4 65 1
-put drums_chorus 3 C4 58 1
-put drums_chorus 4 C2 108 1
-put drums_chorus 4 C3 115 1
-put drums_chorus 5 C4 58 1
-put drums_chorus 6 C4 68 1
-put drums_chorus 7 C4 58 1
-put drums_chorus 8 C2 118 1
-put drums_chorus 9 C4 55 1
-put drums_chorus 10 C4 65 1
-put drums_chorus 11 C4 58 1
-put drums_chorus 12 C2 108 1
-put drums_chorus 12 C3 112 1
-put drums_chorus 13 C4 58 1
-put drums_chorus 14 C2 88 1
-put drums_chorus 14 C4 68 1
-put drums_chorus 15 C4 60 1
+put drums_chorus 0 kick 122 1
+put drums_chorus 0 crash 75 1
+put drums_chorus 1 hihat 55 1
+put drums_chorus 2 hihat 68 1
+put drums_chorus 3 hihat 55 1
+put drums_chorus 4 kick 108 1
+put drums_chorus 4 clap 115 1
+put drums_chorus 5 hihat 58 1
+put drums_chorus 6 ohh 72 1
+put drums_chorus 7 hihat 55 1
+put drums_chorus 8 kick 118 1
+put drums_chorus 9 hihat 55 1
+put drums_chorus 10 hihat 68 1
+put drums_chorus 11 hihat 55 1
+put drums_chorus 12 kick 108 1
+put drums_chorus 12 clap 112 1
+put drums_chorus 13 hihat 58 1
+put drums_chorus 14 kick 88 1
+put drums_chorus 14 ohh 72 1
+put drums_chorus 15 hihat 62 1
 
 # --- Bass Patterns ---
 
