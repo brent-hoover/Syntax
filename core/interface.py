@@ -1262,7 +1262,8 @@ class CommandInterface:
         self._emit(f"  ✓ Ran {count} commands from {path}")
 
     @command("select", "patterns", "switch detail view to named pattern",
-             usage="select <pattern>", hint_args=["<pattern>"])
+             usage="select <pattern>", hint_args=["<pattern>"],
+             aliases=["focus"])
     def cmd_select(self, args: str) -> None:
         if not args or args not in self.seq.patterns:
             self._emit(f"  Pattern '{args}' not found" if args else "Usage: select <pattern>")
