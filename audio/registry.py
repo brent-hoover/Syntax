@@ -40,9 +40,11 @@ def _register_builtins() -> None:
 
     from audio.synths.drum import DrumVoice
     from audio.synths.fm import FMVoice
+    from audio.synths.pluck import PluckVoice
 
     register_voice("drum", DrumVoice)
     register_voice("fm", FMVoice)
+    register_voice("pluck", PluckVoice)
 
 
 _register_builtins()
