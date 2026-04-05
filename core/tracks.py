@@ -24,6 +24,7 @@ class Track:
     instrument: str | None = None
     patch: dict = field(default_factory=dict)
     color: str | None = None
+    muted: bool = False
 
     def __post_init__(self) -> None:
         if self.output not in VALID_OUTPUTS:
@@ -48,6 +49,7 @@ class Track:
             "instrument": self.instrument,
             "patch": self.patch,
             "color": self.color,
+            "muted": self.muted,
         }
 
     @classmethod
@@ -58,6 +60,7 @@ class Track:
             instrument=d.get("instrument"),
             patch=d.get("patch", {}),
             color=d.get("color"),
+            muted=d.get("muted", False),
         )
 
     def __repr__(self) -> str:

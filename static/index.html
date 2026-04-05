@@ -5,10 +5,10 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>Syntax</title>
         <!-- <link rel="stylesheet" href="https://unpkg.com/@knadh/oat/oat.min.css"> -->
-        <link rel="stylesheet" href="/static/style.css?v=14" />
+        <link rel="stylesheet" href="/static/style.css?v=15" />
         <!-- <script src="https://unpkg.com/@knadh/oat/oat.min.js" defer></script> -->
         <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3/dist/cdn.min.js"></script>
-        <script src="/static/app.js?v=16"></script>
+        <script src="/static/app.js?v=17"></script>
     </head>
     <body>
         <main x-data="sequencer()">
@@ -297,6 +297,7 @@
                             @click="sendCommand('focus ' + name)"
                         >
                             <span class="rack-track-name" x-text="name"></span>
+                            <span class="track-mute-badge" x-show="track.muted">M</span>
                             <span
                                 class="rack-track-meta"
                                 x-text="track.instrument + ' \u00B7 ' + track.output"
@@ -400,7 +401,10 @@
                         <template x-for="(track, name) in tracks" :key="name">
                             <div class="arr-track-row">
                                 <div class="arr-track-info">
-                                    <div class="arr-tname" x-text="name"></div>
+                                    <div class="arr-tname">
+                                        <span x-text="name"></span>
+                                        <span class="track-mute-badge" x-show="track.muted">M</span>
+                                    </div>
                                     <div
                                         class="arr-tinst"
                                         x-text="(track.instrument || '\u2014') + ' \u00B7 ' + track.output"

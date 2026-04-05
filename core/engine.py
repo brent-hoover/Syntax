@@ -82,6 +82,8 @@ class Sequencer:
     def _fire_notes(self, pat, step_notes, now, *, step=None, swing=0) -> None:
         """Send note events for a pattern step, routing via track config."""
         track = self.tracks.get(pat.track) if pat.track else None
+        if track and track.muted:
+            return
         send_midi = track.sends_midi if track else True
         send_audio = (
             (track.sends_audio and self.audio is not None and track.instrument is not None)

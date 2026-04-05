@@ -297,55 +297,85 @@ class CommandInterface:
         else:
             self._emit(f"  Pattern '{args}' not found")
 
-    @command("mute", "patterns", "toggle mute on pattern or note",
-             usage="mute <pattern> [note]", hint_args=["<pattern>", "[note]"])
+    @command("mute", "patterns", "toggle mute on pattern, note, or track",
+             usage="mute <pattern|track> [note]", hint_args=["<pattern|track>", "[note]"])
     def cmd_mute(self, args: str) -> None:
         parts = args.split(None, 1)
-        pat_name = parts[0]
-        if pat_name not in self.seq.patterns:
-            self._emit(f"  Pattern '{pat_name}' not found")
+        target = parts[0]
+
+        # Track-level mute
+        if target in self.seq.tracks and target not in self.seq.patterns:
+            track = self.seq.tracks[target]
+            track.muted = not track.muted
+            self._emit(f"  ✓ Track '{target}' {'muted' if track.muted else 'unmuted'}")
             return
-        pat = self.seq.patterns[pat_name]
+
+        if target not in self.seq.patterns:
+            self._emit(f"  '{target}' not found as pattern or track")
+            return
+        pat = self.seq.patterns[target]
         if len(parts) == 1:
             pat.muted = not pat.muted
-            self._emit(f"  ✓ '{pat_name}' {'muted' if pat.muted else 'unmuted'}")
+            self._emit(f"  ✓ '{target}' {'muted' if pat.muted else 'unmuted'}")
         else:
             note = self._parse_notes(parts[1])[0]
             if note in pat.muted_notes:
                 pat.muted_notes.discard(note)
-                self._emit(f"  ✓ Unmuted {self._note_name(note)} in '{pat_name}'")
+                self._emit(f"  ✓ Unmuted {self._note_name(note)} in '{target}'")
             else:
                 pat.muted_notes.add(note)
-                self._emit(f"  ✓ Muted {self._note_name(note)} in '{pat_name}'")
+                self._emit(f"  ✓ Muted {self._note_name(note)} in '{target}'")
 
-    @command("unmute", "patterns", "unmute pattern or all",
-             usage="unmute [pattern]", hint_args=["[pattern]"])
+    @command("unmute", "patterns", "unmute pattern, track, or all",
+             usage="unmute [pattern|track|all]", hint_args=["[pattern|track|all]"])
     def cmd_unmute(self, args: str) -> None:
         if args == "all" or not args:
             for p in self.seq.patterns.values():
                 p.muted = False
                 p.muted_notes.clear()
-            self._emit("  ✓ All patterns and notes unmuted")
+            for t in self.seq.tracks.values():
+                t.muted = False
+            self._emit("  ✓ All patterns, tracks, and notes unmuted")
+        elif args in self.seq.tracks:
+            self.seq.tracks[args].muted = False
+            self._emit(f"  ✓ Track '{args}' unmuted")
         elif args in self.seq.patterns:
             pat = self.seq.patterns[args]
             pat.muted = False
             pat.muted_notes.clear()
             self._emit(f"  ✓ '{args}' fully unmuted")
         else:
-            self._emit(f"  Pattern '{args}' not found")
+            self._emit(f"  '{args}' not found as pattern or track")
 
-    @command("solo", "patterns", "solo pattern or note",
-             usage="solo <pattern> [note]", hint_args=["<pattern>", "[note]"])
+    @command("solo", "patterns", "solo pattern, note, or track",
+             usage="solo <pattern|track> [note]", hint_args=["<pattern|track>", "[note]"])
     def cmd_solo(self, args: str) -> None:
         parts = args.split(None, 1)
-        pat_name = parts[0]
-        if pat_name not in self.seq.patterns:
-            self._emit(f"  Pattern '{pat_name}' not found")
+        target = parts[0]
+
+        # Track-level solo
+        if target in self.seq.tracks and target not in self.seq.patterns:
+            already = (
+                all(t.muted for n, t in self.seq.tracks.items() if n != target)
+                and not self.seq.tracks[target].muted
+            )
+            if already:
+                for t in self.seq.tracks.values():
+                    t.muted = False
+                self._emit("  ✓ Unsolo'd — all tracks unmuted")
+            else:
+                for n, t in self.seq.tracks.items():
+                    t.muted = n != target
+                self._emit(f"  ✓ Solo track '{target}'")
             return
-        pat = self.seq.patterns[pat_name]
+
+        if target not in self.seq.patterns:
+            self._emit(f"  '{target}' not found as pattern or track")
+            return
+        pat = self.seq.patterns[target]
         if len(parts) == 1:
             already = (
-                all(p.muted for _n, p in self.seq.patterns.items() if _n != pat_name)
+                all(p.muted for _n, p in self.seq.patterns.items() if _n != target)
                 and not pat.muted
             )
             if already:
@@ -354,17 +384,17 @@ class CommandInterface:
                 self._emit("  ✓ Unsolo'd — all patterns unmuted")
             else:
                 for n, p in self.seq.patterns.items():
-                    p.muted = n != pat_name
-                self._emit(f"  ✓ Solo '{pat_name}'")
+                    p.muted = n != target
+                self._emit(f"  ✓ Solo '{target}'")
         else:
             note = self._parse_notes(parts[1])[0]
             all_notes = {n for step in pat.data.values() for n, _v, _g in step}
             if pat.muted_notes == all_notes - {note}:
                 pat.muted_notes.clear()
-                self._emit(f"  ✓ Unsolo'd {self._note_name(note)} in '{pat_name}'")
+                self._emit(f"  ✓ Unsolo'd {self._note_name(note)} in '{target}'")
             else:
                 pat.muted_notes = all_notes - {note}
-                self._emit(f"  ✓ Solo {self._note_name(note)} in '{pat_name}'")
+                self._emit(f"  ✓ Solo {self._note_name(note)} in '{target}'")
 
     # ── Editing ───────────────────────────────────────────────────────────
 
@@ -1670,23 +1700,31 @@ class CommandInterface:
 
         if cmd == "mute":
             parts = args.split()
-            if len(parts) < 2:
-                self._emit("  Usage: mute <track> <bars>")
+            if not parts:
+                self._emit("  Usage: mute <track> [bars]")
                 return True
-            track, bars_str = parts[0], parts[1]
-            if track not in self.seq.tracks:
-                self._emit(f"  Track '{track}' not found")
+            track_name = parts[0]
+            if track_name not in self.seq.tracks:
+                self._emit(f"  Track '{track_name}' not found")
                 return True
+            if len(parts) == 1:
+                # Track-level mute — fall through to cmd_mute
+                return False
+            bars_str = parts[1]
             bars = self._parse_bars(bars_str)
             toggled = 0
             for bar in bars:
                 measure_clips = self.seq.arrangement.clips.get(bar, {})
-                clip = measure_clips.get(track)
+                clip = measure_clips.get(track_name)
                 if clip:
                     clip.muted = not clip.muted
                     toggled += 1
-            self._emit(f"  \u2713 Toggled mute on {toggled} clip(s) in {track}")
+            self._emit(f"  \u2713 Toggled mute on {toggled} clip(s) in {track_name}")
             return True
+
+        if cmd == "solo":
+            # Track-level solo — fall through to cmd_solo
+            return False
 
         if cmd == "show":
             self.seq._notify({"type": "ui", "arranger_show": args.strip()})
