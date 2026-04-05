@@ -135,11 +135,8 @@ class DrumVoice(Voice):
         self._engine = engine_cls(note, velocity, slot)
 
         # Shared signal chain params from slot
-        sr = self.SAMPLE_RATE
         self._slot_volume = float(slot.get("volume", 1.0))
         self._slot_pan = float(slot.get("pan", 0.0))
-        self._attack_samples = max(1, int(float(slot.get("attack", 0.001)) * sr))
-        self._decay_samples = max(1, int(float(slot.get("decay", 0.3)) * sr))
 
         # Master volume from track-level
         self._master_volume = float(self._patch.get("_master_volume", 1.0))
@@ -197,23 +194,7 @@ class DrumVoice(Voice):
         out_r = np.empty(frames, dtype=np.float32)
 
         for i in range(frames):
-            idx = self._sample_idx
-
-            # Attack/decay envelope
-            if idx < self._attack_samples:
-                env = idx / self._attack_samples
-            elif idx < self._attack_samples + self._decay_samples:
-                decay_idx = idx - self._attack_samples
-                t = decay_idx / self._decay_samples
-                env = max(0.0, 1.0 - t)
-            else:
-                env = 0.0
-                self.active = False
-                out_l[i:] = 0.0
-                out_r[i:] = 0.0
-                break
-
-            sample = raw[i] * env
+            sample = raw[i]
 
             # Biquad LP filter
             if not self._filter_bypass:
@@ -229,10 +210,9 @@ class DrumVoice(Voice):
             # Stereo pan
             out_l[i] = sample * self._gain_l
             out_r[i] = sample * self._gain_r
-            self._sample_idx += 1
 
-        # Also check if engine is done
-        if self._engine.is_done and self._sample_idx >= self._attack_samples:
+        # Engine controls its own envelope — mark done when it says so
+        if self._engine.is_done:
             self.active = False
 
         return np.stack([out_l, out_r], axis=1)
