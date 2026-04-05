@@ -129,6 +129,7 @@ class CommandInterface:
         self._synth_context: tuple[str, str] | None = None
         self._mode: str = "pattern"
         self._rack_track: str | None = None
+        self._rack_sound: str | None = None  # drill-down into a kit sound
         # Reentrant lock: guards shared mutable state (history, undo/redo stacks,
         # patterns, tracks) against concurrent calls from the WebSocket thread pool
         # and the AI endpoint. RLock allows the same thread to reacquire it
@@ -746,19 +747,48 @@ class CommandInterface:
             self._emit(f"    {p}")
 
     @command("tap", "midi", "play a single note",
-             usage="tap <note> [vel] [ch]", hint_args=["<note>", "[vel=100]", "[ch=0]"])
+             usage="tap <note> [vel] [track]", hint_args=["<note>", "[vel=100]", "[track]"])
     def cmd_tap(self, args: str) -> None:
         parts = args.split()
         if not parts:
-            self._emit("Usage: tap <note> [velocity] [channel]")
+            self._emit("Usage: tap <note> [velocity] [track]")
             return
         note = self._parse_notes(parts[0])[0]
         vel = int(parts[1]) if len(parts) > 1 else 100
-        ch = int(parts[2]) if len(parts) > 2 else 0
-        self.seq._send(mido.Message("note_on", note=note, channel=ch, velocity=vel))
-        threading.Timer(0.3, self.seq._send,
-                        args=(mido.Message("note_off", note=note, channel=ch, velocity=0),)).start()
-        self._emit(f"  ✓ {self._note_name(note)} v{vel} ch{ch}")
+
+        # Resolve target track: explicit arg > synth mode > rack focus > auto-detect
+        track = None
+        if len(parts) > 2:
+            track = self.seq.tracks.get(parts[2])
+        elif self._synth_context:
+            track = self.seq.tracks.get(self._synth_context[0])
+        elif self._rack_track:
+            track = self.seq.tracks.get(self._rack_track)
+        else:
+            # Auto-detect: find an audio track that can play this note
+            for t in self.seq.tracks.values():
+                if not t.sends_audio or not t.instrument:
+                    continue
+                if t.instrument == "drum" and isinstance(t.patch, dict):
+                    from audio.synths.drum import _NOTE_TO_NAME
+                    if _NOTE_TO_NAME.get(note) in t.patch:
+                        track = t
+                        break
+                elif t.sends_audio:
+                    track = t
+
+        ch = track.patch.get("channel", 0) if track else 0
+        if track is None or track.sends_midi:
+            self.seq._send(mido.Message("note_on", note=note, channel=ch, velocity=vel))
+            threading.Timer(0.3, self.seq._send,
+                            args=(mido.Message("note_off", note=note, channel=ch,
+                                               velocity=0),)).start()
+
+        if track and track.sends_audio and self.seq.audio and track.instrument:
+            self.seq.audio.note_on(note, vel, track.name, patch=dict(track.patch))
+
+        self._emit(f"  ✓ {self._note_name(note)} v{vel}"
+                   f"{' → ' + track.name if track else ''}")
         self.seq._notify({"type": "midi_out", "pattern": "tap", "step": -1,
                           "notes": [{"note": note, "name": self._note_name(note),
                                      "vel": vel, "gate": 1, "ch": ch}]})
@@ -1265,11 +1295,20 @@ class CommandInterface:
              usage="select <pattern>", hint_args=["<pattern>"],
              aliases=["focus"])
     def cmd_select(self, args: str) -> None:
-        if not args or args not in self.seq.patterns:
-            self._emit(f"  Pattern '{args}' not found" if args else "Usage: select <pattern>")
+        if not args:
+            self._emit("Usage: select <pattern>")
             return
-        self.seq._notify({"type": "ui", "select": args})
-        self._emit(f"  ✓ Selected '{args}'")
+        if args in self.seq.patterns:
+            self.seq._notify({"type": "ui", "select": args})
+            self._emit(f"  ✓ Selected '{args}'")
+            return
+        # If target is a track name, switch to rack mode and focus it
+        if args in self.seq.tracks:
+            self._mode = "rack"
+            self.seq._notify({"type": "mode", "mode": "rack"})
+            self._rack_focus(args)
+            return
+        self._emit(f"  Pattern '{args}' not found")
 
     @command("up", "other", "scroll detail view up")
     def cmd_up(self, args: str) -> None:
@@ -1369,6 +1408,12 @@ class CommandInterface:
                 self._emit(f"    {usage:36s} {desc}")
         self._emit("")
 
+    @command("back", "other", "go back one level in rack view",
+             usage="back")
+    def cmd_back(self, args: str) -> None:
+        # Only meaningful in rack mode — handled by _handle_rack via modal dispatch
+        self._emit("  Nothing to go back from")
+
     @command("view", "other", "switch active view",
              usage="view pattern|arranger|rack")
     def cmd_view(self, args: str) -> None:
@@ -1394,6 +1439,7 @@ class CommandInterface:
         self._synth_context = None
         self._mode = "pattern"
         self._rack_track = None
+        self._rack_sound = None
         self._macros = {n: m for n, m in self._macros.items() if m.scope == "global"}
         self._emit("  ✓ Reset — all patterns, tracks, history, and project macros cleared")
 
@@ -1508,24 +1554,42 @@ class CommandInterface:
         if self._rack_track is None:
             # No track selected — only 'focus' makes sense without context
             if cmd == "focus":
-                self._rack_track = args.strip()
-                self._emit(f"  ✓ Rack focus → {self._rack_track}")
-                self.seq._notify({"type": "rack_focus", "track": self._rack_track})
+                self._rack_focus(args.strip())
                 return True
             return False  # fall through to pattern-mode for unselected rack
 
-        track = self._rack_track
+        track_name = self._rack_track
+
+        if cmd == "back":
+            if self._rack_sound:
+                # Drill up from sound → track kit overview
+                self._rack_sound = None
+                self._emit(f"  ✓ Back to {track_name} kit")
+                self.seq._notify({"type": "rack_focus", "track": track_name,
+                                  "sound": None})
+            else:
+                # Drill up from track → no focus
+                self._rack_track = None
+                self._emit("  ✓ Rack focus cleared")
+                self.seq._notify({"type": "rack_focus", "track": None,
+                                  "sound": None})
+            return True
 
         if cmd in ("set", "params", "preset", "reset", "kit"):
-            # Shorthand: route to @<track> dispatcher
-            self._output.extend(
-                self._synth_dispatcher.dispatch(track, f"{cmd} {args}".strip())
-            )
+            if self._rack_sound and cmd == "set":
+                # Route set to the focused sound: kit <sound> <param> <value>
+                self._output.extend(
+                    self._synth_dispatcher.dispatch(
+                        track_name, f"kit {self._rack_sound} {args}".strip())
+                )
+            else:
+                self._output.extend(
+                    self._synth_dispatcher.dispatch(
+                        track_name, f"{cmd} {args}".strip())
+                )
             return True
         if cmd == "focus":
-            self._rack_track = args.strip()
-            self._emit(f"  ✓ Rack focus → {self._rack_track}")
-            self.seq._notify({"type": "rack_focus", "track": self._rack_track})
+            self._rack_focus(args.strip())
             return True
         if cmd == "show":
             self.seq._notify({"type": "ui", "rack_show": args.strip()})
@@ -1534,6 +1598,27 @@ class CommandInterface:
             self.seq._notify({"type": "ui", "rack_hide": args.strip()})
             return True
         return False
+
+    def _rack_focus(self, target: str) -> None:
+        """Focus a track or drill into a kit sound."""
+        # Check if target is a sound in the current kit
+        if self._rack_track:
+            track = self.seq.tracks.get(self._rack_track)
+            if (track and track.instrument == "drum"
+                    and isinstance(track.patch, dict)
+                    and target in track.patch
+                    and isinstance(track.patch[target], dict)):
+                self._rack_sound = target
+                self._emit(f"  ✓ Rack focus → {self._rack_track} → {target}")
+                self.seq._notify({"type": "rack_focus",
+                                  "track": self._rack_track, "sound": target})
+                return
+
+        # Otherwise treat as a track name
+        self._rack_track = target
+        self._rack_sound = None
+        self._emit(f"  ✓ Rack focus → {target}")
+        self.seq._notify({"type": "rack_focus", "track": target, "sound": None})
 
     def _handle_arranger(self, cmd: str, args: str) -> bool:
         """Handle commands that have Arranger-mode overrides.
@@ -1670,7 +1755,7 @@ class CommandInterface:
         # ── Modal re-routing ─────────────────────────────────────────────
         # Commands whose meaning depends on self._mode.
         _MODAL = {"put", "clear", "mute", "show", "hide", "set",
-                  "params", "preset", "reset", "focus"}
+                  "params", "preset", "reset", "focus", "back"}
         if cmd in _MODAL:
             if self._mode == "arranger":
                 handled = self._handle_arranger(cmd, args)

@@ -5,10 +5,10 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>Syntax</title>
         <!-- <link rel="stylesheet" href="https://unpkg.com/@knadh/oat/oat.min.css"> -->
-        <link rel="stylesheet" href="/static/style.css?v=12" />
+        <link rel="stylesheet" href="/static/style.css?v=14" />
         <!-- <script src="https://unpkg.com/@knadh/oat/oat.min.js" defer></script> -->
         <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3/dist/cdn.min.js"></script>
-        <script src="/static/app.js?v=14"></script>
+        <script src="/static/app.js?v=16"></script>
     </head>
     <body>
         <main x-data="sequencer()">
@@ -311,23 +311,31 @@
                 <!-- Right: param panel -->
                 <div class="rack-params" x-show="rackTrack && tracks[rackTrack]">
                     <div class="rack-params-header">
-                        <span class="rack-params-title" x-text="rackTrack"></span>
+                        <span
+                            class="rack-params-title"
+                            x-text="rackSound ? rackTrack + ' › ' + rackSound : rackTrack"
+                        ></span>
                         <span
                             class="rack-params-hint"
-                            x-text="'@' + rackTrack + ' set <param> <value>'"
+                            x-text="rackSound
+                                ? 'set <param> <value>  ·  back'
+                                : '@' + rackTrack + ' set <param> <value>'"
                         ></span>
                         <!-- ADSR envelope inline -->
-                        <div class="rack-adsr-wrap" x-show="rackTrack && tracks[rackTrack]">
+                        <div
+                            class="rack-adsr-wrap"
+                            x-show="rackTrack && tracks[rackTrack] && !isKitPatch()"
+                        >
                             <span class="rack-adsr-label">ENVELOPE</span>
                             <svg class="adsr-shape" viewBox="0 0 120 40">
                                 <path :d="rackAdsrPath()" class="adsr-path" />
                             </svg>
                         </div>
                     </div>
-                    <!-- Param grid (flat synths) -->
-                    <div class="rack-param-grid" x-show="!isKitPatch()">
+                    <!-- Param grid (flat synths OR drill-down into a kit sound) -->
+                    <div class="rack-param-grid" x-show="!isKitPatch() || rackSoundPatch()">
                         <template
-                            x-for="(value, param) in (rackTrack && tracks[rackTrack] ? tracks[rackTrack].patch : {})"
+                            x-for="(value, param) in (rackSoundPatch() || (rackTrack && tracks[rackTrack] ? tracks[rackTrack].patch : {}))"
                             :key="param"
                         >
                             <div class="rack-param-cell">
@@ -358,8 +366,8 @@
                             </div>
                         </template>
                     </div>
-                    <!-- Kit grid (drum synths) -->
-                    <div class="rack-kit-grid" x-show="isKitPatch()">
+                    <!-- Kit grid (drum synths — overview, no sound focused) -->
+                    <div class="rack-kit-grid" x-show="isKitPatch() && !rackSoundPatch()">
                         <template x-for="slot in kitSounds()" :key="slot.name">
                             <div class="rack-kit-slot">
                                 <div class="rack-kit-slot-header">

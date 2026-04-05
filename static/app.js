@@ -31,6 +31,7 @@ function sequencer() {
         tracks: {},
         activeView: 'pattern',
         rackTrack: null,
+        rackSound: null,
         arrangement: {
             clips: {},
             measure_steps: 16,
@@ -196,6 +197,7 @@ function sequencer() {
                 }
             } else if (msg.type === 'rack_focus') {
                 this.rackTrack = msg.track;
+                this.rackSound = msg.sound || null;
             } else if (msg.type === 'midi_out') {
                 if (this.showMidi) {
                     this._pendingMidiNotes.push({
@@ -938,6 +940,12 @@ function sequencer() {
                 else if (typeof v === 'string' && v) parts.push(k + '=' + v);
             }
             return parts.join('  ');
+        },
+
+        rackSoundPatch() {
+            if (!this.rackSound || !this.rackTrack || !this.tracks[this.rackTrack]) return null;
+            const slot = this.tracks[this.rackTrack].patch[this.rackSound];
+            return typeof slot === 'object' && slot !== null ? slot : null;
         },
 
         knobArc(value, paramName) {
