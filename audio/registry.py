@@ -41,12 +41,14 @@ def _register_builtins() -> None:
     from audio.synths.drum import DrumVoice
     from audio.synths.fm import FMVoice
     from audio.synths.pluck import PluckVoice
+    from audio.synths.slicer import SlicerVoice
     from audio.synths.wavetable import WavetableVoice
 
     register_voice("drum", DrumVoice)
     register_voice("fm", FMVoice)
     register_voice("pluck", PluckVoice)
     register_voice("wave", WavetableVoice)
+    register_voice("slicer", SlicerVoice)
 
 
 _register_builtins()
