@@ -75,7 +75,6 @@ class MetallicEngine(DrumEngine):
                 self._phases[j] += self._incs[j]
                 if self._phases[j] > 2.0 * math.pi:
                     self._phases[j] -= 2.0 * math.pi
-            raw /= self._num_oscs
 
             x0 = raw
             y0 = (self._b0 * x0 + self._b1 * self._x1 + self._b2 * self._x2

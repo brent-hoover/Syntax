@@ -205,7 +205,7 @@ class DrumVoice(Voice):
                 self._y2, self._y1 = self._y1, y0
                 sample = y0
 
-            sample *= vol * self.amplitude
+            sample *= vol
 
             # Stereo pan
             out_l[i] = sample * self._gain_l
