@@ -987,11 +987,25 @@ function sequencer() {
 
         arrangerPlayheadPx() {
             if (!this.playing || this.currentStep < 0) return -2;
-            const measure = Math.floor(this.currentStep / this.arrangement.measure_steps);
-            const stepInMeasure = this.currentStep % this.arrangement.measure_steps;
+            const ms = this.arrangement.measure_steps;
+            let step = this.currentStep;
+            // In pattern (non-song) mode, wrap step within the loop range
+            // so the playhead stays visible instead of running off-screen
+            if (!this.song_mode) {
+                const loopStart = this.arrangement.loop_start || 0;
+                const loopEnd = this.arrangement.loop_end;
+                if (loopEnd !== undefined && loopEnd !== null) {
+                    const loopLen = (loopEnd - loopStart + 1) * ms;
+                    if (loopLen > 0) {
+                        step = loopStart * ms + (step % loopLen);
+                    }
+                }
+            }
+            const measure = Math.floor(step / ms);
+            const stepInMeasure = step % ms;
             return (
                 measure * this.barWidth +
-                (stepInMeasure / this.arrangement.measure_steps) * this.barWidth
+                (stepInMeasure / ms) * this.barWidth
             );
         },
 
