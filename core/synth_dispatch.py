@@ -79,9 +79,23 @@ class SynthDispatcher:
         if err:
             return err
         track, voice_cls, params = result
+        # Check for semantic params (e.g. brightness, character)
+        semantic = getattr(voice_cls, "SEMANTIC_PARAMS", {})
+
         output: list[str] = []
         for i in range(0, len(args), 2):
             param_name, raw_val = args[i], args[i + 1]
+
+            # Try semantic param first
+            if param_name in semantic:
+                try:
+                    desc, changed = voice_cls.apply_semantic(
+                        param_name, raw_val, track.patch)
+                    output.append(f"  ✓ {track_name}.{param_name} → {desc}")
+                except ValueError as e:
+                    output.append(f"  Error setting '{param_name}': {e}")
+                continue
+
             param = params.get(param_name)
             if param is None:
                 output.append(f"  Unknown param '{param_name}'."
@@ -116,6 +130,18 @@ class SynthDispatcher:
             elif param.min is not None and param.max is not None:
                 rng = f"[{param.min:.4g}–{param.max:.4g}{' ' + param.unit if param.unit else ''}]"
             output.append(f"    {name:16s} {param.display(current):12s} {rng}")
+
+        # Show semantic params if any
+        semantic = getattr(voice_cls, "SEMANTIC_PARAMS", {})
+        if semantic:
+            output.append("  Shortcuts:")
+            for sname, sdef in semantic.items():
+                choices = sdef.get("choices")
+                if choices:
+                    rng = f"[{' | '.join(choices)}]"
+                else:
+                    rng = f"[{sdef.get('min', 0):.4g}–{sdef.get('max', 1):.4g}]"
+                output.append(f"    {sname:16s} {'':12s} {rng}  {sdef.get('help', '')}")
         return output
 
     # ── reset ─────────────────────────────────────────────────────────────

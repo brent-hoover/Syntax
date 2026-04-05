@@ -1,0 +1,14 @@
+{
+  "ratio": 1.0,
+  "mod_index": 4.0,
+  "feedback": 0.15,
+  "mod_attack": 0.08,
+  "mod_decay": 0.3,
+  "mod_sustain": 0.6,
+  "mod_release": 0.15,
+  "attack": 0.05,
+  "decay": 0.2,
+  "sustain": 0.8,
+  "release": 0.15,
+  "volume": 0.7
+}
