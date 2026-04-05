@@ -1,0 +1,11 @@
+{
+  "position": 0.75,
+  "sweep": 0.15,
+  "sweep_time": 0.3,
+  "detune": 5.0,
+  "attack": 0.005,
+  "decay": 0.2,
+  "sustain": 0.6,
+  "release": 0.2,
+  "volume": 0.7
+}

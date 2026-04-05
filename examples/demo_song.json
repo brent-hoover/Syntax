@@ -199,6 +199,23 @@
         "volume": 0.5
       },
       "color": null
+    },
+    "synth": {
+      "name": "synth",
+      "output": "audio",
+      "instrument": "wave",
+      "patch": {
+        "position": 0.1,
+        "sweep": 0.5,
+        "sweep_time": 3.0,
+        "detune": 8.0,
+        "attack": 0.4,
+        "decay": 1.0,
+        "sustain": 0.8,
+        "release": 1.2,
+        "volume": 0.35
+      },
+      "color": null
     }
   },
   "patterns": {
@@ -511,6 +528,22 @@
         "14": [[72, 75, 1]],
         "15": [[67, 62, 1]]
       }
+    },
+    "synth_pad": {
+      "name": "synth_pad",
+      "steps": 16,
+      "channel": 6,
+      "muted": false,
+      "muted_notes": [],
+      "swing": 0,
+      "swing_notes": {},
+      "cc_auto": {},
+      "cc_interp": {},
+      "track": "synth",
+      "data": {
+        "0":  [[69, 70, 8], [72, 65, 8], [76, 60, 8]],
+        "8":  [[67, 68, 8], [71, 62, 8], [74, 58, 8]]
+      }
     }
   },
   "arrangement": {
@@ -560,7 +593,8 @@
         "lead":  {"pattern": "lead_bridge",   "start": 0, "end": null, "volume": 1.0, "pan": 0.0, "time_sig": "4/4", "muted": false},
         "pad":   {"pattern": "pad_chorus",    "start": 0, "end": null, "volume": 1.0, "pan": 0.0, "time_sig": "4/4", "muted": false},
         "keys":  {"pattern": "keys_chorus",   "start": 0, "end": null, "volume": 1.0, "pan": 0.0, "time_sig": "4/4", "muted": false},
-        "pluck": {"pattern": "pluck_chorus",  "start": 0, "end": null, "volume": 1.0, "pan": 0.0, "time_sig": "4/4", "muted": false}
+        "pluck": {"pattern": "pluck_chorus",  "start": 0, "end": null, "volume": 1.0, "pan": 0.0, "time_sig": "4/4", "muted": false},
+        "synth": {"pattern": "synth_pad",     "start": 0, "end": null, "volume": 1.0, "pan": 0.0, "time_sig": "4/4", "muted": false}
       },
       "7": {
         "drums": {"pattern": "drums_chorus",  "start": 0, "end": null, "volume": 1.0, "pan": 0.0, "time_sig": "4/4", "muted": false},
@@ -568,7 +602,8 @@
         "lead":  {"pattern": "lead_bridge",   "start": 0, "end": null, "volume": 1.0, "pan": 0.0, "time_sig": "4/4", "muted": false},
         "pad":   {"pattern": "pad_chorus",    "start": 0, "end": null, "volume": 1.0, "pan": 0.0, "time_sig": "4/4", "muted": false},
         "keys":  {"pattern": "keys_chorus",   "start": 0, "end": null, "volume": 1.0, "pan": 0.0, "time_sig": "4/4", "muted": false},
-        "pluck": {"pattern": "pluck_chorus",  "start": 0, "end": null, "volume": 1.0, "pan": 0.0, "time_sig": "4/4", "muted": false}
+        "pluck": {"pattern": "pluck_chorus",  "start": 0, "end": null, "volume": 1.0, "pan": 0.0, "time_sig": "4/4", "muted": false},
+        "synth": {"pattern": "synth_pad",     "start": 0, "end": null, "volume": 1.0, "pan": 0.0, "time_sig": "4/4", "muted": false}
       }
     }
   },
