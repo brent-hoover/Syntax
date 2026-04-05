@@ -32,7 +32,7 @@ class SynthDispatcher:
         output: list[str] = []
         parts = rest.split()
         if not parts:
-            output.append(f"  Usage: @{track_name} <set|params|reset|preset> ...")
+            output.append(f"  Usage: @{track_name} <set|params|reset|preset|kit> ...")
             return output
 
         sub = parts[0].lower()
@@ -46,9 +46,11 @@ class SynthDispatcher:
             output.extend(self._reset(track_name))
         elif sub == "preset":
             output.extend(self._preset(track_name, args))
+        elif sub == "kit":
+            output.extend(self._kit(track_name, args))
         else:
             output.append(f"  Unknown @{track_name} subcommand '{sub}'."
-                          f" Use: set, params, reset, preset")
+                          f" Use: set, params, reset, preset, kit")
         return output
 
     # ── Helpers ───────────────────────────────────────────────────────────
@@ -175,3 +177,86 @@ class SynthDispatcher:
             return [f"  ✓ Loaded preset '{preset_name}' into '{track_name}'"]
 
         return [f"  Unknown preset subcommand '{sub}'. Use: save, load, list"]
+
+    # ── kit ───────────────────────────────────────────────────────────────
+
+    def _kit(self, track_name: str, args: list[str]) -> list[str]:
+        """@<track> kit [<sound> [<param> <value>]]"""
+        track = self._seq.tracks.get(track_name)
+        if track is None:
+            return [f"  Track '{track_name}' not found"]
+        if track.instrument != "drum":
+            return [f"  Track '{track_name}' is not a drum kit (instrument={track.instrument})"]
+
+        kit = track.patch
+        if not isinstance(kit, dict) or not kit:
+            return [f"  Track '{track_name}' has no kit data"]
+
+        # No args: list all sounds
+        if not args:
+            output = [f"  Kit for '{track_name}':"]
+            for name, slot in sorted(kit.items()):
+                if isinstance(slot, dict):
+                    engine = slot.get("engine", "?")
+                    output.append(f"    {name:12s} engine={engine}")
+            return output
+
+        sound_name = args[0].lower()
+        if sound_name not in kit or not isinstance(kit[sound_name], dict):
+            return [f"  Sound '{sound_name}' not found in kit. "
+                    f"Available: {', '.join(k for k, v in kit.items() if isinstance(v, dict))}"]
+
+        slot = kit[sound_name]
+
+        # One arg: show params for that sound
+        if len(args) == 1:
+            output = [f"  {sound_name} ({slot.get('engine', '?')}):"]
+            for param, value in sorted(slot.items()):
+                output.append(f"    {param:16s} {value}")
+            return output
+
+        # Two+ args: set param(s)
+        if len(args) < 3:
+            return [f"  Usage: @{track_name} kit {sound_name} <param> <value>"]
+
+        output: list[str] = []
+        i = 1
+        while i < len(args) - 1:
+            param_name = args[i]
+            raw_val = args[i + 1]
+
+            # Special handling for 'engine'
+            if param_name == "engine":
+                from audio.synths.drum.engines import ENGINE_REGISTRY
+
+                if raw_val not in ENGINE_REGISTRY:
+                    output.append(f"  Unknown engine '{raw_val}'. "
+                                  f"Available: {', '.join(sorted(ENGINE_REGISTRY.keys()))}")
+                else:
+                    slot["engine"] = raw_val
+                    output.append(f"  {track_name}.{sound_name}.engine = {raw_val}")
+                i += 2
+                continue
+
+            # Special handling for 'file'
+            if param_name == "file":
+                slot["file"] = raw_val
+                slot["engine"] = "sample"
+                output.append(
+                    f"  {track_name}.{sound_name}.file = {raw_val} (engine -> sample)")
+                i += 2
+                continue
+
+            # Numeric params
+            try:
+                value = float(raw_val)
+                slot[param_name] = value
+                output.append(f"  {track_name}.{sound_name}.{param_name} = {value}")
+            except ValueError:
+                slot[param_name] = raw_val
+                output.append(f"  {track_name}.{sound_name}.{param_name} = {raw_val}")
+            i += 2
+
+        self._seq._notify({"type": "ui", "synth_patch": track_name,
+                            "patch": dict(track.patch)})
+        return output

@@ -25,6 +25,11 @@ DRUM_MAP: dict[str, int] = {
     "ride": 51,
     "cowbell": 56,
     "rimshot": 37,
+    "hiconga": 62,
+    "midconga": 63,
+    "loconga": 64,
+    "maracas": 70,
+    "claves": 75,
 }
 
 _GM_DRUM_DEFAULTS: dict[str, int] = dict(DRUM_MAP)

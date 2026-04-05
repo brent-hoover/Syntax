@@ -58,10 +58,7 @@ class NoiseBurstEngine(DrumEngine):
             t = idx / self._decay_samples
             env = max(0.0, 1.0 - t) ** 2
 
-            if idx < len(self._burst_mask):
-                gate = self._burst_mask[idx]
-            else:
-                gate = 0.0
+            gate = self._burst_mask[idx] if idx < len(self._burst_mask) else 0.0
 
             raw = (np.random.random() * 2.0 - 1.0) * gate
             hp_out = self._hp_alpha * (self._hp_prev_out + raw - self._hp_prev_in)

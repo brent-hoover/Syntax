@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch as mock_patch
+import copy
+from unittest.mock import MagicMock
+from unittest.mock import patch as mock_patch
 
 import numpy as np
 import pytest
@@ -315,3 +317,205 @@ class TestSampleEngine:
         buf = engine.render(512)
         assert buf.shape == (512,)
         assert buf.dtype == np.float32
+
+
+# ── DrumVoice ──────────────────────────────────────────────────────────────
+
+
+class TestDrumVoice:
+    def test_render_shape(self):
+        from audio.synths.drum import DEFAULT_808_KIT, DrumVoice
+
+        voice = DrumVoice(note=36, velocity=100, patch=copy.deepcopy(DEFAULT_808_KIT))
+        buf = voice.render(256)
+        assert buf.shape == (256, 2)
+        assert buf.dtype == np.float32
+
+    def test_kick_produces_audio(self):
+        from audio.synths.drum import DEFAULT_808_KIT, DrumVoice
+
+        voice = DrumVoice(note=36, velocity=100, patch=copy.deepcopy(DEFAULT_808_KIT))
+        buf = voice.render(256)
+        assert np.max(np.abs(buf)) > 0.01
+
+    def test_unknown_note_produces_silence(self):
+        from audio.synths.drum import DEFAULT_808_KIT, DrumVoice
+
+        voice = DrumVoice(note=1, velocity=100, patch=copy.deepcopy(DEFAULT_808_KIT))
+        buf = voice.render(256)
+        assert np.allclose(buf, 0.0)
+        assert voice.is_done
+
+    def test_goes_silent_after_decay(self):
+        from audio.synths.drum import DEFAULT_808_KIT, DrumVoice
+
+        # claves has short decay
+        voice = DrumVoice(note=75, velocity=100, patch=copy.deepcopy(DEFAULT_808_KIT))
+        for _ in range(200):
+            voice.render(256)
+            if voice.is_done:
+                break
+        assert voice.is_done
+
+    def test_pan_creates_stereo_difference(self):
+        from audio.synths.drum import DEFAULT_808_KIT, DrumVoice
+
+        kit = copy.deepcopy(DEFAULT_808_KIT)
+        kit["kick"]["pan"] = -1.0  # hard left
+        voice = DrumVoice(note=36, velocity=100, patch=kit)
+        buf = voice.render(1024)
+        left_rms = np.sqrt(np.mean(buf[:, 0] ** 2))
+        right_rms = np.sqrt(np.mean(buf[:, 1] ** 2))
+        assert left_rms > right_rms * 2  # left should be much louder
+
+    def test_filter_cutoff_affects_brightness(self):
+        from audio.synths.drum import DEFAULT_808_KIT, DrumVoice
+
+        kit_bright = copy.deepcopy(DEFAULT_808_KIT)
+        kit_bright["hihat"]["cutoff"] = 20000.0
+        kit_dark = copy.deepcopy(DEFAULT_808_KIT)
+        kit_dark["hihat"]["cutoff"] = 500.0
+
+        v_bright = DrumVoice(note=42, velocity=100, patch=kit_bright)
+        v_dark = DrumVoice(note=42, velocity=100, patch=kit_dark)
+        buf_bright = v_bright.render(2048)
+        buf_dark = v_dark.render(2048)
+        assert not np.allclose(buf_bright, buf_dark)
+
+    def test_default_808_has_all_16_sounds(self):
+        from audio.synths.drum import DEFAULT_808_KIT
+
+        expected_slots = {
+            "kick", "snare", "tom3", "tom2", "tom1", "rimshot",
+            "clap", "cowbell", "crash", "ohh", "hihat",
+            "hiconga", "midconga", "loconga", "maracas", "claves",
+        }
+        assert set(DEFAULT_808_KIT.keys()) == expected_slots
+
+    def test_synth_name(self):
+        from audio.synths.drum import DrumVoice
+
+        assert DrumVoice.SYNTH_NAME == "drum"
+
+    def test_release_is_noop_for_oneshot(self):
+        """Drums are one-shots; release should not crash."""
+        from audio.synths.drum import DEFAULT_808_KIT, DrumVoice
+
+        voice = DrumVoice(note=36, velocity=100, patch=copy.deepcopy(DEFAULT_808_KIT))
+        voice.render(256)
+        voice.release()  # Should not raise
+        voice.render(256)  # Should still work
+
+
+# ── Registration ───────────────────────────────────────────────────────────
+
+
+class TestDrumRegistration:
+    def test_drum_voice_is_registered(self):
+        from audio.registry import get_voice
+
+        cls = get_voice("drum")
+        assert cls is not None
+        assert cls.SYNTH_NAME == "drum"
+
+    def test_new_drum_map_entries(self):
+        from core.constants import DRUM_MAP
+
+        assert DRUM_MAP["hiconga"] == 62
+        assert DRUM_MAP["midconga"] == 63
+        assert DRUM_MAP["loconga"] == 64
+        assert DRUM_MAP["maracas"] == 70
+        assert DRUM_MAP["claves"] == 75
+
+
+# ── Kit Commands ───────────────────────────────────────────────────────────
+
+
+class TestKitCommands:
+    @pytest.fixture()
+    def chat(self):
+        from sequencer import ChatInterface
+
+        with mock_patch("mido.open_output", return_value=MagicMock()):
+            ci = ChatInterface()
+        ci.handle("mktrack drums audio")
+        ci.handle("instrument drums drum")
+        return ci
+
+    def test_kit_list(self, chat):
+        _, output = chat.handle("@drums kit")
+        text = "\n".join(output)
+        assert "kick" in text
+        assert "snare" in text
+
+    def test_kit_show_sound(self, chat):
+        _, output = chat.handle("@drums kit kick")
+        text = "\n".join(output)
+        assert "decay" in text
+        assert "pitch" in text
+
+    def test_kit_set_param(self, chat):
+        _, output = chat.handle("@drums kit kick decay 0.5")
+        text = "\n".join(output)
+        assert "0.5" in text
+        assert chat.seq.tracks["drums"].patch["kick"]["decay"] == pytest.approx(0.5)
+
+    def test_kit_set_engine(self, chat):
+        _, output = chat.handle("@drums kit kick engine sample")
+        text = "\n".join(output)
+        assert "sample" in text
+        assert chat.seq.tracks["drums"].patch["kick"]["engine"] == "sample"
+
+    def test_kit_unknown_sound(self, chat):
+        _, output = chat.handle("@drums kit bogus decay 0.5")
+        text = "\n".join(output)
+        assert "not found" in text.lower() or "unknown" in text.lower()
+
+    def test_kit_synth_mode(self, chat):
+        """Kit command works in synth mode without @ prefix."""
+        chat.handle("synth drums")
+        _, output = chat.handle("kit kick decay 0.6")
+        text = "\n".join(output)
+        assert "0.6" in text
+        chat.handle("exit")
+
+
+# ── Instrument Assignment ──────────────────────────────────────────────────
+
+
+class TestDrumInstrumentAssignment:
+    def test_instrument_drum_populates_kit(self):
+        from sequencer import ChatInterface
+
+        with mock_patch("mido.open_output", return_value=MagicMock()):
+            ci = ChatInterface()
+        ci.handle("mktrack drums audio")
+        ci.handle("instrument drums drum")
+        kit = ci.seq.tracks["drums"].patch
+        assert "kick" in kit
+        assert "snare" in kit
+        assert isinstance(kit["kick"], dict)
+        assert kit["kick"]["engine"] == "pitch_sweep"
+
+    def test_instrument_drum_preserves_existing_kit(self):
+        """If patch already has kit data, don't overwrite."""
+        from sequencer import ChatInterface
+
+        with mock_patch("mido.open_output", return_value=MagicMock()):
+            ci = ChatInterface()
+        ci.handle("mktrack drums audio")
+        ci.handle("instrument drums drum")
+        ci.seq.tracks["drums"].patch["kick"]["decay"] = 0.99
+        # Re-assign same instrument
+        ci.handle("instrument drums drum")
+        assert ci.seq.tracks["drums"].patch["kick"]["decay"] == pytest.approx(0.99)
+
+    def test_instrument_non_drum_does_not_populate_kit(self):
+        from sequencer import ChatInterface
+
+        with mock_patch("mido.open_output", return_value=MagicMock()):
+            ci = ChatInterface()
+        ci.handle("mktrack bass audio")
+        ci.handle("instrument bass sine")
+        patch = ci.seq.tracks["bass"].patch
+        assert "kick" not in patch

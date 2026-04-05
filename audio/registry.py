@@ -38,5 +38,9 @@ def _register_builtins() -> None:
     register_voice("subtr", SubtractiveVoice)
     register_voice("sampler", SamplerVoice)
 
+    from audio.synths.drum import DrumVoice
+
+    register_voice("drum", DrumVoice)
+
 
 _register_builtins()

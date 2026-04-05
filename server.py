@@ -70,7 +70,8 @@ def _autoload():
         for name, pat_dict in data["patterns"].items():
             chat.seq.patterns[name] = Pattern.from_dict(pat_dict)
         DRUM_MAP.clear()
-        DRUM_MAP.update(data.get("drum_map", _GM_DRUM_DEFAULTS))
+        DRUM_MAP.update(_GM_DRUM_DEFAULTS)
+        DRUM_MAP.update(data.get("drum_map", {}))
         remap_drum_notes(chat.seq.patterns)
         if "macros" in data:
             for name, mdata in data["macros"].items():
@@ -275,7 +276,8 @@ async def load_session(req: dict):
     for name, pat_dict in req["patterns"].items():
         chat.seq.patterns[name] = Pattern.from_dict(pat_dict)
     DRUM_MAP.clear()
-    DRUM_MAP.update(req.get("drum_map", _GM_DRUM_DEFAULTS))
+    DRUM_MAP.update(_GM_DRUM_DEFAULTS)
+    DRUM_MAP.update(req.get("drum_map", {}))
     remap_drum_notes(chat.seq.patterns)
     if "macros" in req:
         for name, mdata in req["macros"].items():

@@ -864,6 +864,15 @@ class CommandInterface:
                        f"Available: {', '.join(sorted(VOICE_REGISTRY.keys()))}")
             return
         self.seq.tracks[track_name].instrument = voice_name
+        # Auto-populate drum kit if assigning "drum" to a track with no kit data
+        if voice_name == "drum":
+            existing_patch = self.seq.tracks[track_name].patch
+            if not existing_patch or not any(isinstance(v, dict) for v in existing_patch.values()):
+                import copy
+
+                from audio.synths.drum import DEFAULT_808_KIT
+
+                self.seq.tracks[track_name].patch = copy.deepcopy(DEFAULT_808_KIT)
         if self.seq.audio is not None:
             self.seq.audio.register(track_name, voice_cls)
         self._emit(f"  ✓ Track '{track_name}' instrument → {voice_name}")
@@ -1506,7 +1515,7 @@ class CommandInterface:
 
         track = self._rack_track
 
-        if cmd in ("set", "params", "preset", "reset"):
+        if cmd in ("set", "params", "preset", "reset", "kit"):
             # Shorthand: route to @<track> dispatcher
             self._output.extend(
                 self._synth_dispatcher.dispatch(track, f"{cmd} {args}".strip())
@@ -1648,7 +1657,7 @@ class CommandInterface:
 
         # ── Synth mode shorthand ──────────────────────────────────────────
         # In synth mode, bare commands route to the active synth dispatcher
-        SYNTH_MODE_CMDS = {"set", "params", "preset", "reset"}
+        SYNTH_MODE_CMDS = {"set", "params", "preset", "reset", "kit"}
         if self._synth_context and cmd in SYNTH_MODE_CMDS:
             track_name, _synth_name = self._synth_context
             self._output.extend(
