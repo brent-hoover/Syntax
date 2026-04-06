@@ -661,6 +661,34 @@ class CommandInterface:
             pat.set_step(s, seq[s % len(seq)], 100)
         self._emit(f"  ✓ Arp '{style}' across {pat.steps} steps")
 
+    @command("chord", "generators", "place chord tones on a pattern",
+             usage="chord <pat> [steps] <symbol>",
+             hint_args=["<pattern>", "[steps]", "<chord_symbol>"])
+    def cmd_chord(self, args: str) -> None:
+        from core.theory import chord_notes
+
+        parts = args.split()
+        if len(parts) < 2:
+            self._emit("Usage: chord <pattern> [steps] <chord_symbol>")
+            return
+        pat_name = parts[0]
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found.")
+            return
+        pat = self.seq.patterns[pat_name]
+        # Determine if steps are specified: chord bass 0,4,8 Cm7 vs chord bass Cm7
+        if len(parts) >= 3 and any(c.isdigit() for c in parts[1]):
+            step_list = self.parse_steps(parts[1], pat.steps)
+            symbol = parts[2]
+        else:
+            step_list = list(range(pat.steps))
+            symbol = parts[1]
+        notes = chord_notes(symbol)
+        for s in step_list:
+            for n in notes:
+                pat.set_step(s, n, 100)
+        self._emit(f"  ✓ Chord {symbol} → {len(step_list)} step(s), {len(notes)} note(s)")
+
     @command("swing", "generators", "set swing amount",
              usage="swing <pat> <0-100> [note]",
              hint_args=["<pattern>", "<0-100>", "[note]"])

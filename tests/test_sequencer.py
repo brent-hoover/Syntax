@@ -975,3 +975,33 @@ class TestExplain:
         text = "\n".join(out)
         assert "play" in text
         assert "No detailed explanation" in text
+
+
+# ── Theory commands ──────────────────────────────────────────────────────
+
+
+class TestChordCommand:
+    def test_chord_fills_all_steps(self, chat):
+        run(chat, "new bass 8 0")
+        out = run(chat, "chord bass C")
+        assert any("✓" in line for line in out)
+        pat = chat.seq.patterns["bass"]
+        for s in range(8):
+            assert len(pat.data.get(s, [])) > 0
+
+    def test_chord_specific_steps(self, chat):
+        run(chat, "new bass 16 0")
+        out = run(chat, "chord bass 0,4,8 Cm7")
+        assert any("✓" in line for line in out)
+        pat = chat.seq.patterns["bass"]
+        assert len(pat.data.get(0, [])) > 0
+        assert len(pat.data.get(4, [])) > 0
+        assert len(pat.data.get(1, [])) == 0
+
+    def test_chord_pattern_not_found(self, chat):
+        out = run(chat, "chord nope C")
+        assert any("not found" in line for line in out)
+
+    def test_chord_no_args(self, chat):
+        out = run(chat, "chord")
+        assert any("Usage" in line for line in out)
