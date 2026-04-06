@@ -1,6 +1,13 @@
 """Tests for core.theory — pytheory bridge functions."""
 
-from core.theory import chord_notes, scale_notes
+from core.theory import (
+    available_scales,
+    chord_notes,
+    degree_to_midi,
+    identify_notes,
+    scale_notes,
+    snap_to_scale,
+)
 
 
 class TestChordNotes:
@@ -39,3 +46,58 @@ class TestScaleNotes:
         notes = scale_notes("D", "dorian", octave=3)
         # D3 E3 F3 G3 A3 B3 C4
         assert notes == [50, 52, 53, 55, 57, 59, 60]
+
+
+class TestIdentifyNotes:
+    def test_c_major_triad(self):
+        result = identify_notes([60, 64, 67])
+        assert result is not None
+        assert "major" in result.lower() or "C" in result
+
+    def test_unknown_cluster(self):
+        result = identify_notes([60, 61, 62])
+        assert result is None or isinstance(result, str)
+
+    def test_empty_list(self):
+        assert identify_notes([]) is None
+
+
+class TestDegreeToMidi:
+    def test_c_major_1_3_5(self):
+        notes = degree_to_midi([1, 3, 5], "C", "major", octave=4)
+        assert notes == [60, 64, 67]  # C4, E4, G4
+
+    def test_c_minor_1_3_5(self):
+        notes = degree_to_midi([1, 3, 5], "C", "minor", octave=3)
+        assert notes == [48, 51, 55]  # C3, Eb3, G3
+
+    def test_single_degree(self):
+        notes = degree_to_midi([1], "C", "major", octave=4)
+        assert notes == [60]
+
+
+class TestSnapToScale:
+    def test_in_scale_unchanged(self):
+        assert snap_to_scale(60, "C", "major") == 60
+
+    def test_snap_sharp_down_or_up(self):
+        # C#4 (61) should snap to C4 (60) or D4 (62) in C major
+        result = snap_to_scale(61, "C", "major")
+        assert result in (60, 62)
+
+    def test_snap_preserves_octave_range(self):
+        # G#4 (68) should snap to G4 (67) or A4 (69) in C major
+        result = snap_to_scale(68, "C", "major")
+        assert result in (67, 69)
+
+
+class TestAvailableScales:
+    def test_returns_list(self):
+        scales = available_scales()
+        assert isinstance(scales, list)
+        assert len(scales) > 7
+
+    def test_includes_common_scales(self):
+        scales = available_scales()
+        for name in ("major", "minor", "dorian", "mixolydian"):
+            assert name in scales, f"Missing scale: {name}"

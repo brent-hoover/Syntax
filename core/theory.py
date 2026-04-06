@@ -26,3 +26,45 @@ def scale_notes(root: str, scale_name: str, octave: int = 3) -> list[int]:
     if len(midi) > 1 and midi[-1] == midi[0] + 12:
         midi = midi[:-1]
     return midi
+
+
+def identify_notes(midi_notes: list[int]) -> str | None:
+    """Identify a chord from MIDI note numbers.
+
+    >>> identify_notes([60, 64, 67])
+    'C major'
+    """
+    if not midi_notes:
+        return None
+    chord = Chord.from_midi_message(*midi_notes)
+    return chord.identify()
+
+
+def degree_to_midi(
+    degrees: list[int], root: str, scale_name: str, octave: int = 3
+) -> list[int]:
+    """Convert 1-indexed scale degrees to MIDI note numbers.
+
+    >>> degree_to_midi([1, 3, 5], "C", "major", octave=4)
+    [60, 64, 67]
+    """
+    notes = scale_notes(root, scale_name, octave)
+    return [notes[(d - 1) % len(notes)] for d in degrees]
+
+
+def snap_to_scale(note: int, root: str, scale_name: str) -> int:
+    """Quantize a MIDI note to the nearest pitch in the given scale."""
+    octave = note // 12
+    scale_pitches: set[int] = set()
+    for oct in range(max(0, octave - 1), min(10, octave + 2)):
+        for midi in scale_notes(root, scale_name, oct):
+            scale_pitches.add(midi)
+    if not scale_pitches:
+        return note
+    return min(scale_pitches, key=lambda p: abs(p - note))
+
+
+def available_scales() -> list[str]:
+    """Return all scale names supported by pytheory."""
+    ts = TonedScale(tonic="C4")
+    return list(ts.scales)
