@@ -1045,3 +1045,23 @@ class TestKeyCommand:
         chat.seq.load(path)
         assert chat.seq.key_root == "E"
         assert chat.seq.key_scale == "minor"
+
+
+class TestDegreeCommand:
+    def test_degree_places_notes(self, chat):
+        run(chat, "new bass 8 0")
+        run(chat, "key C major")
+        out = run(chat, "degree bass 0-7 1,3,5")
+        assert any("✓" in line for line in out)
+        pat = chat.seq.patterns["bass"]
+        for s in range(8):
+            assert len(pat.data.get(s, [])) > 0
+
+    def test_degree_requires_key(self, chat):
+        run(chat, "new bass 8 0")
+        out = run(chat, "degree bass 0-7 1,3,5")
+        assert any("key" in line.lower() for line in out)
+
+    def test_degree_no_args(self, chat):
+        out = run(chat, "degree")
+        assert any("Usage" in line for line in out)

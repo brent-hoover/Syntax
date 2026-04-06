@@ -717,6 +717,32 @@ class CommandInterface:
         self.seq.key_scale = scale_name
         self._emit(f"  ✓ Key set to {root} {scale_name}")
 
+    @command("degree", "generators", "place scale degrees on a pattern",
+             usage="degree <pat> <steps> <degrees>",
+             hint_args=["<pattern>", "<steps>", "<degrees>"])
+    def cmd_degree(self, args: str) -> None:
+        from core.theory import degree_to_midi
+
+        parts = args.split()
+        if len(parts) < 3:
+            self._emit("Usage: degree <pattern> <steps> <degrees>")
+            return
+        pat_name, step_str, degree_str = parts[0], parts[1], parts[2]
+        if not self.seq.key_root or not self.seq.key_scale:
+            self._emit("  Set a key first: key <root> <scale>")
+            return
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found.")
+            return
+        pat = self.seq.patterns[pat_name]
+        step_list = self.parse_steps(step_str, pat.steps)
+        degrees = [int(d) for d in degree_str.split(",")]
+        notes = degree_to_midi(degrees, self.seq.key_root, self.seq.key_scale)
+        for i, s in enumerate(step_list):
+            n = notes[i % len(notes)]
+            pat.set_step(s, n, 100)
+        self._emit(f"  ✓ Degrees {degrees} across {len(step_list)} steps in '{pat_name}'")
+
     @command("swing", "generators", "set swing amount",
              usage="swing <pat> <0-100> [note]",
              hint_args=["<pattern>", "<0-100>", "[note]"])
