@@ -1121,3 +1121,31 @@ class TestIdentifyCommand:
     def test_identify_pattern_not_found(self, chat):
         out = run(chat, "identify nope")
         assert any("not found" in line for line in out)
+
+
+class TestProgressionCommand:
+    def test_progression_fills_pattern(self, chat):
+        run(chat, "new bass 16 0")
+        out = run(chat, "progression bass I-IV-V-I Cmaj")
+        assert any("✓" in line for line in out)
+        pat = chat.seq.patterns["bass"]
+        for s in range(16):
+            assert len(pat.data.get(s, [])) > 0
+
+    def test_progression_even_distribution(self, chat):
+        run(chat, "new bass 16 0")
+        run(chat, "progression bass I-IV Cmaj")
+        pat = chat.seq.patterns["bass"]
+        # 2 chords across 16 steps = 8 steps each
+        notes_first = {n for n, _v, _g in pat.data.get(0, [])}
+        notes_second = {n for n, _v, _g in pat.data.get(8, [])}
+        assert notes_first != notes_second
+
+    def test_progression_no_args(self, chat):
+        out = run(chat, "progression")
+        assert any("Usage" in line for line in out)
+
+    def test_progression_minor(self, chat):
+        run(chat, "new bass 12 0")
+        out = run(chat, "progression bass i-iv-v Cmin")
+        assert any("✓" in line for line in out)

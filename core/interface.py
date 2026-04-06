@@ -795,6 +795,40 @@ class CommandInterface:
         else:
             self._emit(f"  Could not identify chord in '{pat_name}'")
 
+    @command("progression", "generators", "generate a chord progression",
+             usage="progression <pat> <numerals> <key>",
+             hint_args=["<pattern>", "<I-IV-V-I>", "<Cmaj|Cmin>"])
+    def cmd_progression(self, args: str) -> None:
+        from core.theory import progression_chords
+
+        parts = args.split()
+        if len(parts) < 3:
+            self._emit("Usage: progression <pattern> <I-IV-V-I> <Cmaj|Cmin>")
+            return
+        pat_name, numerals, key_str = parts[0], parts[1], parts[2]
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found.")
+            return
+        pat = self.seq.patterns[pat_name]
+        chords = progression_chords(numerals, key_str)
+        if not chords:
+            self._emit("  Could not parse progression.")
+            return
+        steps_per_chord = pat.steps // len(chords)
+        remainder = pat.steps % len(chords)
+        pat.clear()
+        step = 0
+        for i, chord_midi in enumerate(chords):
+            count = steps_per_chord + (1 if i < remainder else 0)
+            for s in range(step, step + count):
+                for n in chord_midi:
+                    pat.set_step(s, n, 100)
+            step += count
+        self._emit(
+            f"  ✓ Progression {numerals} in {key_str} → "
+            f"{len(chords)} chords across {pat.steps} steps"
+        )
+
     @command("swing", "generators", "set swing amount",
              usage="swing <pat> <0-100> [note]",
              hint_args=["<pattern>", "<0-100>", "[note]"])
