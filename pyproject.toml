@@ -13,6 +13,7 @@ dependencies = [
     "sounddevice>=0.5.5",
     "numpy>=2.4.4",
     "soundfile>=0.13.1",
+    "pytheory>=0.40.9",
 ]
 
 [dependency-groups]
