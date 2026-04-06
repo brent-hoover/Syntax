@@ -16,8 +16,17 @@ _CONTEXT_DIR = Path(__file__).parent / "context"
 _AI_MODEL = "claude-sonnet-4-20250514"
 
 _AI_EXCLUDED_COMMANDS = {
-    "quit", "exit", "help", "ports", "midi",
-    "fold", "unfold", "undo", "redo", "history", "reset",
+    "quit",
+    "exit",
+    "help",
+    "ports",
+    "midi",
+    "fold",
+    "unfold",
+    "undo",
+    "redo",
+    "history",
+    "reset",
 }
 
 
@@ -66,23 +75,25 @@ class ChatInterface:
                 desc += f"\nUsage: {cmd_def.usage}"
             if cmd_def.hint_args:
                 desc += f"\nArguments: {' '.join(cmd_def.hint_args)}"
-            tools.append({
-                "name": f"seq_{cmd_def.name}",
-                "description": desc,
-                "input_schema": {
-                    "type": "object",
-                    "properties": {
-                        "args": {
-                            "type": "string",
-                            "description": (
-                                "The command arguments as you would type them. "
-                                "For example, for 'put': 'drums 0,4,8,12 kick 100'"
-                            ),
-                        }
+            tools.append(
+                {
+                    "name": f"seq_{cmd_def.name}",
+                    "description": desc,
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "args": {
+                                "type": "string",
+                                "description": (
+                                    "The command arguments as you would type them. "
+                                    "For example, for 'put': 'drums 0,4,8,12 kick 100'"
+                                ),
+                            }
+                        },
+                        "required": [],
                     },
-                    "required": [],
-                },
-            })
+                }
+            )
         return tools
 
     @staticmethod
@@ -157,8 +168,12 @@ class ChatInterface:
                 tools=self._tools,
                 messages=messages,
             )
-            logger.debug("AI round %d: stop_reason=%s, %d blocks",
-                         round_num, response.stop_reason, len(response.content))
+            logger.debug(
+                "AI round %d: stop_reason=%s, %d blocks",
+                round_num,
+                response.stop_reason,
+                len(response.content),
+            )
 
             tool_results = []
             for block in response.content:
@@ -171,11 +186,13 @@ class ChatInterface:
                     commands.append(cmd_line)
                     _cont, output = self.cmd.handle(cmd_line)
                     all_output.extend(output)
-                    tool_results.append({
-                        "type": "tool_result",
-                        "tool_use_id": block.id,
-                        "content": "\n".join(output) if output else "OK",
-                    })
+                    tool_results.append(
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": block.id,
+                            "content": "\n".join(output) if output else "OK",
+                        }
+                    )
 
             if response.stop_reason == "end_turn" or not tool_results:
                 break
@@ -188,6 +205,7 @@ class ChatInterface:
 
 # ── Backward-compat shim for server.py ───────────────────────────────────────
 
+
 def handle_ai_request(cmd: CommandInterface, req: AIRequest) -> dict:
     """Module-level shim — server.py calls this directly.
 
@@ -197,6 +215,7 @@ def handle_ai_request(cmd: CommandInterface, req: AIRequest) -> dict:
 
 
 # ── Module-level shims for test backward compatibility ────────────────────────
+
 
 def build_tool_definitions() -> list[dict]:
     return ChatInterface._build_tool_definitions()

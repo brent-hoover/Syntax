@@ -1016,7 +1016,7 @@ class TestKeyCommand:
 
     def test_key_off(self, chat):
         run(chat, "key C minor")
-        out = run(chat, "key off")
+        run(chat, "key off")
         assert chat.seq.key_root is None
         assert chat.seq.key_scale is None
 
@@ -1077,7 +1077,7 @@ class TestSnapCommand:
     def test_snap_off(self, chat):
         run(chat, "key C major")
         run(chat, "snap on")
-        out = run(chat, "snap off")
+        run(chat, "snap off")
         assert chat.seq.snap_enabled is False
 
     def test_snap_requires_key(self, chat):

@@ -446,9 +446,7 @@ class Sequencer:
                 voice_cls = get_voice(track.instrument)
                 if voice_cls is not None:
                     self.audio.register(track.name, voice_cls)
-                    logger.info(
-                        "Synced instrument '%s' → track '%s'", track.instrument, track.name
-                    )
+                    logger.info("Synced instrument '%s' → track '%s'", track.instrument, track.name)
                 else:
                     logger.warning(
                         "Unknown instrument '%s' on track '%s'", track.instrument, track.name

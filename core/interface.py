@@ -39,13 +39,23 @@ class Macro:
     scope: str = "project"
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "commands": self.commands, "params": self.params,
-                "description": self.description, "scope": self.scope}
+        return {
+            "name": self.name,
+            "commands": self.commands,
+            "params": self.params,
+            "description": self.description,
+            "scope": self.scope,
+        }
 
     @classmethod
     def from_dict(cls, d: dict) -> "Macro":
-        return cls(name=d["name"], commands=d["commands"], params=d.get("params", []),
-                   description=d.get("description", ""), scope=d.get("scope", "project"))
+        return cls(
+            name=d["name"],
+            commands=d["commands"],
+            params=d.get("params", []),
+            description=d.get("description", ""),
+            scope=d.get("scope", "project"),
+        )
 
 
 @dataclass
@@ -63,16 +73,32 @@ class CommandDef:
 _command_registry: list[CommandDef] = []
 
 
-def command(name: str, category: str, description: str, usage: str = "",
-            aliases: list[str] | None = None, hint_args: list[str] | None = None,
-            hidden: bool = False):
+def command(
+    name: str,
+    category: str,
+    description: str,
+    usage: str = "",
+    aliases: list[str] | None = None,
+    hint_args: list[str] | None = None,
+    hidden: bool = False,
+):
     def decorator(fn):
-        _command_registry.append(CommandDef(
-            name=name, handler=fn.__name__, category=category, description=description,
-            usage=usage, aliases=aliases or [], hint_args=hint_args or [], hidden=hidden,
-        ))
+        _command_registry.append(
+            CommandDef(
+                name=name,
+                handler=fn.__name__,
+                category=category,
+                description=description,
+                usage=usage,
+                aliases=aliases or [],
+                hint_args=hint_args or [],
+                hidden=hidden,
+            )
+        )
         return fn
+
     return decorator
+
 
 _COMMAND_DETAILS: dict[str, str] = {
     "put": (
@@ -92,8 +118,7 @@ _COMMAND_DETAILS: dict[str, str] = {
     "solo": "Solo pattern or note.\nUsage: solo <pattern> [note]",
     "volume": "Adjust velocity.\nUsage: volume <pattern> <+/-N or N%>\nAlias: vol",
     "macro": (
-        "Reusable command sequences."
-        "\nUsage: macro <def|list|show|delete|global|local|edit> ..."
+        "Reusable command sequences.\nUsage: macro <def|list|show|delete|global|local|edit> ..."
     ),
     "save": "Save session.\nUsage: save [filename]",
     "load": "Load session.\nUsage: load <filename>",
@@ -158,6 +183,7 @@ class CommandInterface:
         # (needed for _run_macro → handle() recursive calls).
         self._lock = threading.RLock()
         from core.synth_dispatch import SynthDispatcher
+
         self._synth_dispatcher = SynthDispatcher(self.seq)
 
     def _emit(self, text: str) -> None:
@@ -239,6 +265,7 @@ class CommandInterface:
         notes = parse_note_list(text, self.seq.octave_offset)
         if self.seq.snap_enabled and self.seq.key_root and self.seq.key_scale:
             from core.theory import snap_to_scale
+
             notes = [snap_to_scale(n, self.seq.key_root, self.seq.key_scale) for n in notes]
         return notes
 
@@ -268,7 +295,7 @@ class CommandInterface:
             pairs = min(boundary, len(remainder))
             new_pattern = [pattern[k] + pattern[boundary + k] for k in range(pairs)]
             new_pattern.extend(pattern[pairs:boundary])
-            new_pattern.extend(pattern[boundary + pairs:])
+            new_pattern.extend(pattern[boundary + pairs :])
             pattern = new_pattern
         flat = [v for group in pattern for v in group]
         return [i for i, v in enumerate(flat) if v == 1]
@@ -294,8 +321,13 @@ class CommandInterface:
 
     # ── Patterns ──────────────────────────────────────────────────────────
 
-    @command("new", "patterns", "create pattern",
-             usage="new <n> [steps] [ch]", hint_args=["<n>", "[steps=16]", "[channel=0]"])
+    @command(
+        "new",
+        "patterns",
+        "create pattern",
+        usage="new <n> [steps] [ch]",
+        hint_args=["<n>", "[steps=16]", "[channel=0]"],
+    )
     def cmd_new(self, args: str) -> None:
         parts = args.split()
         name = parts[0]
@@ -311,11 +343,12 @@ class CommandInterface:
             self._emit("  No patterns yet. Use: new <n>")
         for p in self.seq.patterns.values():
             track_info = f" → {p.track}" if p.track else ""
-            self._emit(f"  {p.name:12s} ch={p.channel}  {p.steps} steps"
-                       f"  {'[MUTED]' if p.muted else '[active]'}{track_info}")
+            self._emit(
+                f"  {p.name:12s} ch={p.channel}  {p.steps} steps"
+                f"  {'[MUTED]' if p.muted else '[active]'}{track_info}"
+            )
 
-    @command("delete", "patterns", "remove a pattern",
-             usage="delete <n>", hint_args=["<pattern>"])
+    @command("delete", "patterns", "remove a pattern", usage="delete <n>", hint_args=["<pattern>"])
     def cmd_delete(self, args: str) -> None:
         if args in self.seq.patterns:
             del self.seq.patterns[args]
@@ -323,8 +356,13 @@ class CommandInterface:
         else:
             self._emit(f"  Pattern '{args}' not found")
 
-    @command("mute", "patterns", "toggle mute on pattern, note, or track",
-             usage="mute <pattern|track> [note]", hint_args=["<pattern|track>", "[note]"])
+    @command(
+        "mute",
+        "patterns",
+        "toggle mute on pattern, note, or track",
+        usage="mute <pattern|track> [note]",
+        hint_args=["<pattern|track>", "[note]"],
+    )
     def cmd_mute(self, args: str) -> None:
         parts = args.split(None, 1)
         target = parts[0]
@@ -352,8 +390,13 @@ class CommandInterface:
                 pat.muted_notes.add(note)
                 self._emit(f"  ✓ Muted {self._note_name(note)} in '{target}'")
 
-    @command("unmute", "patterns", "unmute pattern, track, or all",
-             usage="unmute [pattern|track|all]", hint_args=["[pattern|track|all]"])
+    @command(
+        "unmute",
+        "patterns",
+        "unmute pattern, track, or all",
+        usage="unmute [pattern|track|all]",
+        hint_args=["[pattern|track|all]"],
+    )
     def cmd_unmute(self, args: str) -> None:
         if args == "all" or not args:
             for p in self.seq.patterns.values():
@@ -373,8 +416,13 @@ class CommandInterface:
         else:
             self._emit(f"  '{args}' not found as pattern or track")
 
-    @command("solo", "patterns", "solo pattern, note, or track",
-             usage="solo <pattern|track> [note]", hint_args=["<pattern|track>", "[note]"])
+    @command(
+        "solo",
+        "patterns",
+        "solo pattern, note, or track",
+        usage="solo <pattern|track> [note]",
+        hint_args=["<pattern|track>", "[note]"],
+    )
     def cmd_solo(self, args: str) -> None:
         parts = args.split(None, 1)
         target = parts[0]
@@ -424,9 +472,13 @@ class CommandInterface:
 
     # ── Editing ───────────────────────────────────────────────────────────
 
-    @command("put", "editing", "set notes at steps",
-             usage="put <pat> <steps> <notes> [vel] [gate]",
-             hint_args=["<pattern>", "<steps>", "<notes>", "[vel=100]", "[gate=1]"])
+    @command(
+        "put",
+        "editing",
+        "set notes at steps",
+        usage="put <pat> <steps> <notes> [vel] [gate]",
+        hint_args=["<pattern>", "<steps>", "<notes>", "[vel=100]", "[gate=1]"],
+    )
     def cmd_put(self, args: str) -> None:
         parts = args.split(None, 4)
         if len(parts) < 3:
@@ -446,9 +498,13 @@ class CommandInterface:
                 pat.set_step(s, n, vel, gate)
         self._emit(f"  ✓ Set {len(steps)} step(s) × {len(notes)} note(s) in '{pat_name}'")
 
-    @command("vel", "editing", "change velocity of existing hits",
-             usage="vel <pat> <steps> <note> <velocity>",
-             hint_args=["<pattern>", "<steps>", "<note>", "<velocity>"])
+    @command(
+        "vel",
+        "editing",
+        "change velocity of existing hits",
+        usage="vel <pat> <steps> <note> <velocity>",
+        hint_args=["<pattern>", "<steps>", "<note>", "<velocity>"],
+    )
     def cmd_vel(self, args: str) -> None:
         parts = args.split(None, 3)
         if len(parts) < 4:
@@ -471,9 +527,14 @@ class CommandInterface:
         else:
             self._emit(f"  ✓ Set velocity {new_vel} on {count} hit(s)")
 
-    @command("volume", "editing", "adjust pattern velocity",
-             usage="volume <pat> <+/-N or N%>",
-             hint_args=["<pattern>", "<+/-N or N%>"], aliases=["vol"])
+    @command(
+        "volume",
+        "editing",
+        "adjust pattern velocity",
+        usage="volume <pat> <+/-N or N%>",
+        hint_args=["<pattern>", "<+/-N or N%>"],
+        aliases=["vol"],
+    )
     def cmd_volume(self, args: str) -> None:
         parts = args.split()
         if len(parts) < 2:
@@ -496,9 +557,13 @@ class CommandInterface:
             count += len(pat.data[step])
         self._emit(f"  ✓ Adjusted {count} hit(s) in '{pat_name}' by {val_str}")
 
-    @command("remove", "editing", "remove a note from steps",
-             usage="remove <pat> <steps> <note>",
-             hint_args=["<pattern>", "<steps>", "<note>"])
+    @command(
+        "remove",
+        "editing",
+        "remove a note from steps",
+        usage="remove <pat> <steps> <note>",
+        hint_args=["<pattern>", "<steps>", "<note>"],
+    )
     def cmd_remove(self, args: str) -> None:
         parts = args.split(None, 2)
         if len(parts) < 3:
@@ -511,16 +576,18 @@ class CommandInterface:
         pat = self.seq.patterns[pat_name]
         steps = self.parse_steps(step_str, pat.steps)
         note = self._parse_notes(note_str)[0]
-        count = sum(
-            len([e for e in pat.data.get(s, []) if e[0] == note]) for s in steps
-        )
+        count = sum(len([e for e in pat.data.get(s, []) if e[0] == note]) for s in steps)
         for s in steps:
             pat.data[s] = [(n, v, g) for n, v, g in pat.data.get(s, []) if n != note]
         self._emit(f"  ✓ Removed {count} hit(s)")
 
-    @command("clear", "editing", "clear steps or entire pattern",
-             usage="clear <pat> [steps] [note]",
-             hint_args=["<pattern>", "[steps]", "[note]"])
+    @command(
+        "clear",
+        "editing",
+        "clear steps or entire pattern",
+        usage="clear <pat> [steps] [note]",
+        hint_args=["<pattern>", "[steps]", "[note]"],
+    )
     def cmd_clear(self, args: str) -> None:
         parts = args.split()
         if not parts:
@@ -549,9 +616,13 @@ class CommandInterface:
             pat.clear()
             self._emit(f"  ✓ Cleared all of '{pat_name}'")
 
-    @command("replace", "editing", "replace one note with another",
-             usage="replace <pat> <old> <new>",
-             hint_args=["<pattern>", "<old_note>", "<new_note>"])
+    @command(
+        "replace",
+        "editing",
+        "replace one note with another",
+        usage="replace <pat> <old> <new>",
+        hint_args=["<pattern>", "<old_note>", "<new_note>"],
+    )
     def cmd_replace(self, args: str) -> None:
         parts = args.split()
         if len(parts) < 3:
@@ -577,9 +648,14 @@ class CommandInterface:
             count += hits
         self._emit(f"  ✓ Replaced {count} occurrence(s) in '{pat_name}'")
 
-    @command("transpose", "editing", "shift notes by semitones",
-             usage="transpose <pat> [note] <+/-N>",
-             hint_args=["<pattern>", "[note]", "<+/-N>"], aliases=["tp"])
+    @command(
+        "transpose",
+        "editing",
+        "shift notes by semitones",
+        usage="transpose <pat> [note] <+/-N>",
+        hint_args=["<pattern>", "[note]", "<+/-N>"],
+        aliases=["tp"],
+    )
     def cmd_transpose(self, args: str) -> None:
         parts = args.split()
         if len(parts) < 2:
@@ -605,21 +681,24 @@ class CommandInterface:
         sign = "+" if semitones >= 0 else ""
         self._emit(f"  ✓ Transposed {count} hit(s) in '{pat_name}' by {sign}{semitones}")
 
-    @command("show", "editing", "visualize pattern",
-             usage="show <pat>", hint_args=["<pattern>"])
+    @command("show", "editing", "visualize pattern", usage="show <pat>", hint_args=["<pattern>"])
     def cmd_show(self, args: str) -> None:
         pat_name = args
         if pat_name not in self.seq.patterns:
             self._emit(f"  Pattern '{pat_name}' not found.")
             return
         pat = self.seq.patterns[pat_name]
-        self._emit(f"\n  Pattern: {pat.name}  (ch={pat.channel}, {pat.steps} steps)"
-                   f"  {'[MUTED]' if pat.muted else ''}")
+        self._emit(
+            f"\n  Pattern: {pat.name}  (ch={pat.channel}, {pat.steps} steps)"
+            f"  {'[MUTED]' if pat.muted else ''}"
+        )
         self._emit(f"  {'─' * (pat.steps * 3 + 4)}")
         all_notes = {n for step in pat.data.values() for n, _v, _g in step}
         for note in sorted(all_notes, reverse=True):
-            row = "".join(" ■ " if any(n == note for n, v, g in pat.data.get(s, []))
-                          else " · " for s in range(pat.steps))
+            row = "".join(
+                " ■ " if any(n == note for n, v, g in pat.data.get(s, [])) else " · "
+                for s in range(pat.steps)
+            )
             self._emit(f"  {self._note_name(note).rjust(4)} │{row}│")
         self._emit(f"  {'':>4} │{''.join(f'{s:3d}' for s in range(pat.steps))}│")
         if pat.cc_auto:
@@ -628,13 +707,17 @@ class CommandInterface:
                 kf = pat.cc_auto[cc_num]
                 mode = pat.cc_interp.get(cc_num, "linear")
                 row = "".join(f"{kf[s]:3d}" if s in kf else " · " for s in range(pat.steps))
-                self._emit(f"  {('CC'+str(cc_num)).rjust(4)} │{row}│ ({mode})")
+                self._emit(f"  {('CC' + str(cc_num)).rjust(4)} │{row}│ ({mode})")
 
     # ── Generators ────────────────────────────────────────────────────────
 
-    @command("euclid", "generators", "distribute hits evenly",
-             usage="euclid <pat> <hits> [notes|scale] [vel]",
-             hint_args=["<pattern>", "<hits>", "[notes|scale]", "[vel]"])
+    @command(
+        "euclid",
+        "generators",
+        "distribute hits evenly",
+        usage="euclid <pat> <hits> [notes|scale] [vel]",
+        hint_args=["<pattern>", "<hits>", "[notes|scale]", "[vel]"],
+    )
     def cmd_euclid(self, args: str) -> None:
         parts = args.split()
         if len(parts) < 2:
@@ -652,6 +735,7 @@ class CommandInterface:
                 self._emit("  Set a key first: key <root> <scale>")
                 return
             from core.theory import scale_notes
+
             notes = scale_notes(self.seq.key_root, self.seq.key_scale)
         else:
             notes = self._parse_notes(note_str)
@@ -662,11 +746,16 @@ class CommandInterface:
                 pat.set_step(s, n, vel)
         self._emit(f"  ✓ Euclidean({hits},{pat.steps}) → steps {steps}")
 
-    @command("arp", "generators", "arpeggiator",
-             usage="arp <pat> <notes|scale> <style>",
-             hint_args=["<pattern>", "<notes|scale>", "<up|down|updown|random>"])
+    @command(
+        "arp",
+        "generators",
+        "arpeggiator",
+        usage="arp <pat> <notes|scale> <style>",
+        hint_args=["<pattern>", "<notes|scale>", "<up|down|updown|random>"],
+    )
     def cmd_arp(self, args: str) -> None:
         import random as rnd
+
         parts = args.split(None, 2)
         if len(parts) < 3:
             self._emit("Usage: arp <pattern> <notes|scale> <up|down|updown|random>")
@@ -681,6 +770,7 @@ class CommandInterface:
                 self._emit("  Set a key first: key <root> <scale>")
                 return
             from core.theory import scale_notes
+
             notes = scale_notes(self.seq.key_root, self.seq.key_scale)
         else:
             notes = self._parse_notes(note_str)
@@ -701,9 +791,13 @@ class CommandInterface:
             pat.set_step(s, seq[s % len(seq)], 100)
         self._emit(f"  ✓ Arp '{style}' across {pat.steps} steps")
 
-    @command("chord", "generators", "place chord tones on a pattern",
-             usage="chord <pat> [steps] <symbol>",
-             hint_args=["<pattern>", "[steps]", "<chord_symbol>"])
+    @command(
+        "chord",
+        "generators",
+        "place chord tones on a pattern",
+        usage="chord <pat> [steps] <symbol>",
+        hint_args=["<pattern>", "[steps]", "<chord_symbol>"],
+    )
     def cmd_chord(self, args: str) -> None:
         from core.theory import chord_notes
 
@@ -729,9 +823,13 @@ class CommandInterface:
                 pat.set_step(s, n, 100)
         self._emit(f"  ✓ Chord {symbol} → {len(step_list)} step(s), {len(notes)} note(s)")
 
-    @command("key", "other", "set global musical key",
-             usage="key <root> <scale> | key off",
-             hint_args=["<root>", "<scale>"])
+    @command(
+        "key",
+        "other",
+        "set global musical key",
+        usage="key <root> <scale> | key off",
+        hint_args=["<root>", "<scale>"],
+    )
     def cmd_key(self, args: str) -> None:
         parts = args.split()
         if not parts:
@@ -750,6 +848,7 @@ class CommandInterface:
             return
         root, scale_name = parts[0], parts[1].lower()
         from core.theory import available_scales
+
         if scale_name not in available_scales():
             self._emit(f"  Unknown scale '{scale_name}'. Try: major, minor, dorian, ...")
             return
@@ -757,9 +856,13 @@ class CommandInterface:
         self.seq.key_scale = scale_name
         self._emit(f"  ✓ Key set to {root} {scale_name}")
 
-    @command("degree", "generators", "place scale degrees on a pattern",
-             usage="degree <pat> <steps> <degrees>",
-             hint_args=["<pattern>", "<steps>", "<degrees>"])
+    @command(
+        "degree",
+        "generators",
+        "place scale degrees on a pattern",
+        usage="degree <pat> <steps> <degrees>",
+        hint_args=["<pattern>", "<steps>", "<degrees>"],
+    )
     def cmd_degree(self, args: str) -> None:
         from core.theory import degree_to_midi
 
@@ -783,9 +886,13 @@ class CommandInterface:
             pat.set_step(s, n, 100)
         self._emit(f"  ✓ Degrees {degrees} across {len(step_list)} steps in '{pat_name}'")
 
-    @command("snap", "other", "toggle scale snapping for put",
-             usage="snap <on|off>",
-             hint_args=["<on|off>"])
+    @command(
+        "snap",
+        "other",
+        "toggle scale snapping for put",
+        usage="snap <on|off>",
+        hint_args=["<on|off>"],
+    )
     def cmd_snap(self, args: str) -> None:
         if not args.strip():
             state = "on" if self.seq.snap_enabled else "off"
@@ -804,9 +911,13 @@ class CommandInterface:
         else:
             self._emit("Usage: snap <on|off>")
 
-    @command("identify", "other", "identify the chord in a pattern",
-             usage="identify <pattern>",
-             hint_args=["<pattern>"])
+    @command(
+        "identify",
+        "other",
+        "identify the chord in a pattern",
+        usage="identify <pattern>",
+        hint_args=["<pattern>"],
+    )
     def cmd_identify(self, args: str) -> None:
         from core.theory import identify_notes
 
@@ -831,9 +942,13 @@ class CommandInterface:
         else:
             self._emit(f"  Could not identify chord in '{pat_name}'")
 
-    @command("progression", "generators", "generate a chord progression",
-             usage="progression <pat> <numerals> <key>",
-             hint_args=["<pattern>", "<I-IV-V-I>", "<Cmaj|Cmin>"])
+    @command(
+        "progression",
+        "generators",
+        "generate a chord progression",
+        usage="progression <pat> <numerals> <key>",
+        hint_args=["<pattern>", "<I-IV-V-I>", "<Cmaj|Cmin>"],
+    )
     def cmd_progression(self, args: str) -> None:
         from core.theory import progression_chords
 
@@ -865,9 +980,13 @@ class CommandInterface:
             f"{len(chords)} chords across {pat.steps} steps"
         )
 
-    @command("swing", "generators", "set swing amount",
-             usage="swing <pat> <0-100> [note]",
-             hint_args=["<pattern>", "<0-100>", "[note]"])
+    @command(
+        "swing",
+        "generators",
+        "set swing amount",
+        usage="swing <pat> <0-100> [note]",
+        hint_args=["<pattern>", "<0-100>", "[note]"],
+    )
     def cmd_swing(self, args: str) -> None:
         parts = args.split()
         if len(parts) < 2:
@@ -897,9 +1016,13 @@ class CommandInterface:
 
     # ── CC Automation ─────────────────────────────────────────────────────
 
-    @command("auto", "cc automation", "CC automation keyframes",
-             usage="auto <pat> cc<N> <step:val ...>",
-             hint_args=["<pattern>", "cc<N>", "<step:val ...>"])
+    @command(
+        "auto",
+        "cc automation",
+        "CC automation keyframes",
+        usage="auto <pat> cc<N> <step:val ...>",
+        hint_args=["<pattern>", "cc<N>", "<step:val ...>"],
+    )
     def cmd_auto(self, args: str) -> None:
         parts = args.split()
         if len(parts) < 2:
@@ -953,16 +1076,26 @@ class CommandInterface:
 
     # ── MIDI ──────────────────────────────────────────────────────────────
 
-    @command("cc", "midi", "send control change",
-             usage="cc <ch> <cc#> <val>", hint_args=["<channel>", "<cc#>", "<value>"])
+    @command(
+        "cc",
+        "midi",
+        "send control change",
+        usage="cc <ch> <cc#> <val>",
+        hint_args=["<channel>", "<cc#>", "<value>"],
+    )
     def cmd_cc(self, args: str) -> None:
         parts = args.split()
         ch, cc, val = int(parts[0]), int(parts[1]), int(parts[2])
         self.seq._send(mido.Message("control_change", channel=ch, control=cc, value=val))
         self._emit(f"  ✓ CC {cc}={val} on ch {ch}")
 
-    @command("pc", "midi", "send program change",
-             usage="pc <ch> <program>", hint_args=["<channel>", "<program>"])
+    @command(
+        "pc",
+        "midi",
+        "send program change",
+        usage="pc <ch> <program>",
+        hint_args=["<channel>", "<program>"],
+    )
     def cmd_pc(self, args: str) -> None:
         parts = args.split()
         ch, prog = int(parts[0]), int(parts[1])
@@ -980,8 +1113,13 @@ class CommandInterface:
         for p in mido.get_output_names():
             self._emit(f"    {p}")
 
-    @command("tap", "midi", "play a single note",
-             usage="tap <note> [vel] [track]", hint_args=["<note>", "[vel=100]", "[track]"])
+    @command(
+        "tap",
+        "midi",
+        "play a single note",
+        usage="tap <note> [vel] [track]",
+        hint_args=["<note>", "[vel=100]", "[track]"],
+    )
     def cmd_tap(self, args: str) -> None:
         parts = args.split()
         if not parts:
@@ -1005,6 +1143,7 @@ class CommandInterface:
                     continue
                 if t.instrument == "drum" and isinstance(t.patch, dict):
                     from audio.synths.drum import _NOTE_TO_NAME
+
                     if _NOTE_TO_NAME.get(note) in t.patch:
                         track = t
                         break
@@ -1014,21 +1153,34 @@ class CommandInterface:
         ch = track.patch.get("channel", 0) if track else 0
         if track is None or track.sends_midi:
             self.seq._send(mido.Message("note_on", note=note, channel=ch, velocity=vel))
-            threading.Timer(0.3, self.seq._send,
-                            args=(mido.Message("note_off", note=note, channel=ch,
-                                               velocity=0),)).start()
+            threading.Timer(
+                0.3,
+                self.seq._send,
+                args=(mido.Message("note_off", note=note, channel=ch, velocity=0),),
+            ).start()
 
         if track and track.sends_audio and self.seq.audio and track.instrument:
             self.seq.audio.note_on(note, vel, track.name, patch=dict(track.patch))
 
-        self._emit(f"  ✓ {self._note_name(note)} v{vel}"
-                   f"{' → ' + track.name if track else ''}")
-        self.seq._notify({"type": "midi_out", "pattern": "tap", "step": -1,
-                          "notes": [{"note": note, "name": self._note_name(note),
-                                     "vel": vel, "gate": 1, "ch": ch}]})
+        self._emit(f"  ✓ {self._note_name(note)} v{vel}{' → ' + track.name if track else ''}")
+        self.seq._notify(
+            {
+                "type": "midi_out",
+                "pattern": "tap",
+                "step": -1,
+                "notes": [
+                    {"note": note, "name": self._note_name(note), "vel": vel, "gate": 1, "ch": ch}
+                ],
+            }
+        )
 
-    @command("octave", "midi", "set note naming convention",
-             usage="octave <element|yamaha|ableton>", hint_args=["<preset>"])
+    @command(
+        "octave",
+        "midi",
+        "set note naming convention",
+        usage="octave <element|yamaha|ableton>",
+        hint_args=["<preset>"],
+    )
     def cmd_octave(self, args: str) -> None:
         if not args:
             preset = next(
@@ -1049,8 +1201,13 @@ class CommandInterface:
 
     # ── Tracks ────────────────────────────────────────────────────────────
 
-    @command("mktrack", "patterns", "create a track",
-             usage="mktrack <n> [midi|audio|both]", hint_args=["<n>", "[midi|audio|both]"])
+    @command(
+        "mktrack",
+        "patterns",
+        "create a track",
+        usage="mktrack <n> [midi|audio|both]",
+        hint_args=["<n>", "[midi|audio|both]"],
+    )
     def cmd_mktrack(self, args: str) -> None:
         parts = args.split()
         if not parts:
@@ -1071,12 +1228,19 @@ class CommandInterface:
             return
         for t in self.seq.tracks.values():
             pats = [p.name for p in self.seq.patterns.values() if p.track == t.name]
-            self._emit(f"  {t.name:14s} output={t.output:5s}  "
-                       f"instrument={t.instrument or '—':16s}  "
-                       f"patterns=[{', '.join(pats) or 'none'}]")
+            self._emit(
+                f"  {t.name:14s} output={t.output:5s}  "
+                f"instrument={t.instrument or '—':16s}  "
+                f"patterns=[{', '.join(pats) or 'none'}]"
+            )
 
-    @command("assign", "patterns", "assign a pattern to a track",
-             usage="assign <pattern> <track>", hint_args=["<pattern>", "<track>"])
+    @command(
+        "assign",
+        "patterns",
+        "assign a pattern to a track",
+        usage="assign <pattern> <track>",
+        hint_args=["<pattern>", "<track>"],
+    )
     def cmd_assign(self, args: str) -> None:
         parts = args.split()
         if len(parts) < 2:
@@ -1092,8 +1256,13 @@ class CommandInterface:
         self.seq.patterns[pat_name].track = track_name
         self._emit(f"  ✓ Pattern '{pat_name}' → track '{track_name}'")
 
-    @command("output", "patterns", "set track output routing",
-             usage="output <track> <midi|audio|both>", hint_args=["<track>", "<midi|audio|both>"])
+    @command(
+        "output",
+        "patterns",
+        "set track output routing",
+        usage="output <track> <midi|audio|both>",
+        hint_args=["<track>", "<midi|audio|both>"],
+    )
     def cmd_output(self, args: str) -> None:
         parts = args.split()
         if len(parts) < 2:
@@ -1109,14 +1278,22 @@ class CommandInterface:
         self.seq.tracks[track_name].output = mode
         self._emit(f"  ✓ Track '{track_name}' output → {mode}")
 
-    @command("instrument", "patterns", "assign a voice to a track",
-             usage="instrument <track> <voice>", hint_args=["<track>", "<voice>"])
+    @command(
+        "instrument",
+        "patterns",
+        "assign a voice to a track",
+        usage="instrument <track> <voice>",
+        hint_args=["<track>", "<voice>"],
+    )
     def cmd_instrument(self, args: str) -> None:
         from audio.registry import VOICE_REGISTRY, get_voice
+
         parts = args.split()
         if len(parts) < 2:
-            self._emit(f"Usage: instrument <track> <voice>  "
-                       f"— available: {', '.join(sorted(VOICE_REGISTRY.keys()))}")
+            self._emit(
+                f"Usage: instrument <track> <voice>  "
+                f"— available: {', '.join(sorted(VOICE_REGISTRY.keys()))}"
+            )
             return
         track_name, voice_name = parts[0], parts[1].lower()
         if track_name not in self.seq.tracks:
@@ -1124,8 +1301,10 @@ class CommandInterface:
             return
         voice_cls = get_voice(voice_name)
         if voice_cls is None:
-            self._emit(f"  Unknown voice '{voice_name}'. "
-                       f"Available: {', '.join(sorted(VOICE_REGISTRY.keys()))}")
+            self._emit(
+                f"  Unknown voice '{voice_name}'. "
+                f"Available: {', '.join(sorted(VOICE_REGISTRY.keys()))}"
+            )
             return
         self.seq.tracks[track_name].instrument = voice_name
         # Auto-populate drum kit if assigning "drum" to a track with no kit data
@@ -1144,6 +1323,7 @@ class CommandInterface:
     @command("instruments", "patterns", "list available voice types")
     def cmd_instruments(self, args: str) -> None:
         from audio.registry import VOICE_REGISTRY
+
         if not VOICE_REGISTRY:
             self._emit("  No voice types registered")
             return
@@ -1154,8 +1334,13 @@ class CommandInterface:
 
     # ── Synth mode ────────────────────────────────────────────────────────
 
-    @command("synth", "patterns", "enter synth edit mode for a track",
-             usage="synth <track>", hint_args=["<track>"])
+    @command(
+        "synth",
+        "patterns",
+        "enter synth edit mode for a track",
+        usage="synth <track>",
+        hint_args=["<track>"],
+    )
     def cmd_synth(self, args: str) -> None:
         track_name = args.strip()
         if not track_name:
@@ -1198,19 +1383,27 @@ class CommandInterface:
 
     # ── Macros ────────────────────────────────────────────────────────────
 
-    @command("macro", "other", "define/manage reusable command sequences",
-             usage="macro <def|list|show|delete|global|local|edit> ...",
-             hint_args=["<subcommand>", "..."])
+    @command(
+        "macro",
+        "other",
+        "define/manage reusable command sequences",
+        usage="macro <def|list|show|delete|global|local|edit> ...",
+        hint_args=["<subcommand>", "..."],
+    )
     def cmd_macro(self, args: str) -> None:
         if not args:
             self._emit("Usage: macro <def|import|list|show|delete|global|local|edit> ...")
             return
         sub, _, rest = args.partition(" ")
         dispatch = {
-            "def": self._macro_def, "import": self._macro_import,
-            "list": lambda _: self._macro_list(), "show": self._macro_show,
-            "delete": self._macro_delete, "global": self._macro_global,
-            "local": self._macro_local, "edit": self._macro_edit,
+            "def": self._macro_def,
+            "import": self._macro_import,
+            "list": lambda _: self._macro_list(),
+            "show": self._macro_show,
+            "delete": self._macro_delete,
+            "global": self._macro_global,
+            "local": self._macro_local,
+            "edit": self._macro_edit,
         }
         if sub.lower() in dispatch:
             dispatch[sub.lower()](rest.strip())
@@ -1231,8 +1424,10 @@ class CommandInterface:
         commands = [c.strip() for c in cmd_str.split(";") if c.strip()]
         params = self._extract_params(commands)
         self._macros[name] = Macro(name=name, commands=commands, params=params, scope="project")
-        self._emit(f"  ✓ Defined macro '{name}' ({len(commands)} commands)"
-                   + (f" (params: {', '.join(params)})" if params else ""))
+        self._emit(
+            f"  ✓ Defined macro '{name}' ({len(commands)} commands)"
+            + (f" (params: {', '.join(params)})" if params else "")
+        )
 
     def _macro_import(self, rest: str) -> None:
         parts = rest.split(None, 1)
@@ -1247,8 +1442,11 @@ class CommandInterface:
         if not path.exists():
             self._emit(f"  File not found: {filepath}")
             return
-        commands = [line.strip() for line in path.read_text().splitlines()
-                    if line.strip() and not line.strip().startswith("#")]
+        commands = [
+            line.strip()
+            for line in path.read_text().splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
         if not commands:
             self._emit(f"  No commands found in {filepath}")
             return
@@ -1261,8 +1459,10 @@ class CommandInterface:
             self._emit("  No macros defined.")
             return
         for macro in self._macros.values():
-            self._emit(f"  {macro.name:16s} [{macro.scope:7s}]  "
-                       f"params: {', '.join(macro.params) or 'none'}")
+            self._emit(
+                f"  {macro.name:16s} [{macro.scope:7s}]  "
+                f"params: {', '.join(macro.params) or 'none'}"
+            )
 
     def _macro_show(self, name: str) -> None:
         macro = self._macros.get(name)
@@ -1303,9 +1503,14 @@ class CommandInterface:
 
     def _macro_edit(self, name: str) -> None:
         macro = self._macros.get(name)
-        self.seq._notify({"type": "ui", "macro_edit": name,
-                          "commands": macro.commands if macro else [],
-                          "params": macro.params if macro else []})
+        self.seq._notify(
+            {
+                "type": "ui",
+                "macro_edit": name,
+                "commands": macro.commands if macro else [],
+                "params": macro.params if macro else [],
+            }
+        )
         self._emit(f"  Opening editor for macro '{name}'")
 
     # ── Undo / Redo / History ─────────────────────────────────────────────
@@ -1330,16 +1535,24 @@ class CommandInterface:
         self._restore(snapshot)
         self._emit(f"  ✓ Redid command #{hist_id}")
 
-    @command("history", "other", "view/edit command history",
-             usage="history <view|delete|copy|paste> [args]",
-             hint_args=["<subcommand>", "[args]"])
+    @command(
+        "history",
+        "other",
+        "view/edit command history",
+        usage="history <view|delete|copy|paste> [args]",
+        hint_args=["<subcommand>", "[args]"],
+    )
     def cmd_history(self, args: str) -> None:
         if not args:
             self._emit("Usage: history <view|delete|copy|paste> [args]")
             return
         sub, _, rest = args.partition(" ")
-        dispatch = {"view": self._history_view, "delete": self._history_delete,
-                    "copy": self._history_copy, "paste": self._history_paste}
+        dispatch = {
+            "view": self._history_view,
+            "delete": self._history_delete,
+            "copy": self._history_copy,
+            "paste": self._history_paste,
+        }
         if sub.lower() in dispatch:
             dispatch[sub.lower()](rest.strip())
         else:
@@ -1405,8 +1618,13 @@ class CommandInterface:
         for name, note in sorted(DRUM_MAP.items(), key=lambda x: x[1]):
             self._emit(f"    {name:10s} → {note} ({self._note_name(note)})")
 
-    @command("drummap", "other", "edit drum name mappings",
-             usage="drummap <n> <note> | reset", hint_args=["<n>", "<note>", "| reset"])
+    @command(
+        "drummap",
+        "other",
+        "edit drum name mappings",
+        usage="drummap <n> <note> | reset",
+        hint_args=["<n>", "<note>", "| reset"],
+    )
     def cmd_drummap(self, args: str) -> None:
         parts = args.split()
         if not parts:
@@ -1427,7 +1645,8 @@ class CommandInterface:
         name = parts[0].lower()
         try:
             new_note = (
-                int(parts[1]) if parts[1].isdigit()
+                int(parts[1])
+                if parts[1].isdigit()
                 else note_name_to_midi(parts[1], self.seq.octave_offset)
             )
         except ValueError as e:
@@ -1446,8 +1665,10 @@ class CommandInterface:
             if pat.channel != 9:
                 continue
             for step in list(pat.data.keys()):
-                pat.data[step] = [(new_note, v, g) if n in replace_notes else (n, v, g)
-                                  for n, v, g in pat.data[step]]
+                pat.data[step] = [
+                    (new_note, v, g) if n in replace_notes else (n, v, g)
+                    for n, v, g in pat.data[step]
+                ]
                 moved += sum(1 for n, _v, _g in pat.data[step] if n == new_note)
             for old in replace_notes:
                 if old in pat.muted_notes:
@@ -1482,8 +1703,9 @@ class CommandInterface:
                 json.dump(data, f, indent=2)
         self._emit(f"  ✓ Saved to {path}")
 
-    @command("load", "other", "load session from file",
-             usage="load <file>", hint_args=["<file.json>"])
+    @command(
+        "load", "other", "load session from file", usage="load <file>", hint_args=["<file.json>"]
+    )
     def cmd_load(self, args: str) -> None:
         if not args:
             self._emit("Usage: load <file.json>")
@@ -1504,8 +1726,7 @@ class CommandInterface:
             f"  ✓ Loaded from {path} ({len(self.seq.patterns)} patterns, {self.seq.bpm} BPM)"
         )
 
-    @command("run", "other", "run a command script",
-             usage="run <file>", hint_args=["<file.txt>"])
+    @command("run", "other", "run a command script", usage="run <file>", hint_args=["<file.txt>"])
     def cmd_run(self, args: str) -> None:
         if not args:
             self._emit("Usage: run <file.txt>")
@@ -1525,9 +1746,14 @@ class CommandInterface:
             count += 1
         self._emit(f"  ✓ Ran {count} commands from {path}")
 
-    @command("select", "patterns", "switch detail view to named pattern",
-             usage="select <pattern>", hint_args=["<pattern>"],
-             aliases=["focus"])
+    @command(
+        "select",
+        "patterns",
+        "switch detail view to named pattern",
+        usage="select <pattern>",
+        hint_args=["<pattern>"],
+        aliases=["focus"],
+    )
     def cmd_select(self, args: str) -> None:
         if not args:
             self._emit("Usage: select <pattern>")
@@ -1552,16 +1778,22 @@ class CommandInterface:
     def cmd_down(self, args: str) -> None:
         self.seq._notify({"type": "ui", "scroll": "down"})
 
-    @command("fold", "other", "collapse pattern display",
-             usage="fold <pattern>", hint_args=["<pattern>"])
+    @command(
+        "fold", "other", "collapse pattern display", usage="fold <pattern>", hint_args=["<pattern>"]
+    )
     def cmd_fold(self, args: str) -> None:
         if not args or args not in self.seq.patterns:
             self._emit(f"  Pattern '{args}' not found" if args else "Usage: fold <pattern>")
             return
         self.seq._notify({"type": "ui", "fold": args})
 
-    @command("unfold", "other", "expand pattern display",
-             usage="unfold <pattern>", hint_args=["<pattern>"])
+    @command(
+        "unfold",
+        "other",
+        "expand pattern display",
+        usage="unfold <pattern>",
+        hint_args=["<pattern>"],
+    )
     def cmd_unfold(self, args: str) -> None:
         if not args or args not in self.seq.patterns:
             self._emit(f"  Pattern '{args}' not found" if args else "Usage: unfold <pattern>")
@@ -1572,9 +1804,14 @@ class CommandInterface:
     def cmd_tab(self, args: str) -> None:
         self.seq._notify({"type": "ui", "tab": args.strip().lower() or "toggle"})
 
-    @command("width", "other", "set layout width",
-             usage="width <compact|normal|wide|full>",
-             hint_args=["<compact|normal|wide|full>"], aliases=["w"])
+    @command(
+        "width",
+        "other",
+        "set layout width",
+        usage="width <compact|normal|wide|full>",
+        hint_args=["<compact|normal|wide|full>"],
+        aliases=["w"],
+    )
     def cmd_width(self, args: str) -> None:
         presets = {"compact": "960px", "normal": "1200px", "wide": "1600px", "full": "none"}
         label = args.strip().lower()
@@ -1588,8 +1825,13 @@ class CommandInterface:
     def cmd_midi_toggle(self, args: str) -> None:
         self.seq._notify({"type": "ui", "toggle": "midi"})
 
-    @command("explain", "other", "detailed command help",
-             usage="explain <command>", hint_args=["<command>"])
+    @command(
+        "explain",
+        "other",
+        "detailed command help",
+        usage="explain <command>",
+        hint_args=["<command>"],
+    )
     def cmd_explain(self, args: str) -> None:
         if not args:
             available = ", ".join(sorted(_COMMAND_DETAILS.keys()))
@@ -1605,8 +1847,13 @@ class CommandInterface:
             self._emit(f"  Usage: {cmd_def.usage or cmd_def.name}")
             self._emit("  (No detailed explanation available)")
             return
-        lines = ["", f"  EXPLAIN: {cmd_def.name}", "  " + "─" * 40,
-                 *[f"  {line}" for line in detail.splitlines()], ""]
+        lines = [
+            "",
+            f"  EXPLAIN: {cmd_def.name}",
+            "  " + "─" * 40,
+            *[f"  {line}" for line in detail.splitlines()],
+            "",
+        ]
         for line in lines:
             self._emit(line)
         self.seq._notify({"type": "ui", "explain": True, "lines": lines})
@@ -1642,14 +1889,12 @@ class CommandInterface:
                 self._emit(f"    {usage:36s} {desc}")
         self._emit("")
 
-    @command("back", "other", "go back one level in rack view",
-             usage="back")
+    @command("back", "other", "go back one level in rack view", usage="back")
     def cmd_back(self, args: str) -> None:
         # Only meaningful in rack mode — handled by _handle_rack via modal dispatch
         self._emit("  Nothing to go back from")
 
-    @command("view", "other", "switch active view",
-             usage="view pattern|arranger|rack")
+    @command("view", "other", "switch active view", usage="view pattern|arranger|rack")
     def cmd_view(self, args: str) -> None:
         mode = args.strip().lower()
         if mode not in ("pattern", "arranger", "rack"):
@@ -1677,8 +1922,7 @@ class CommandInterface:
         self._macros = {n: m for n, m in self._macros.items() if m.scope == "global"}
         self._emit("  ✓ Reset — all patterns, tracks, history, and project macros cleared")
 
-    @command("clip", "arranger", "edit clip property",
-             usage="clip <track> <bar> <prop> <value>")
+    @command("clip", "arranger", "edit clip property", usage="clip <track> <bar> <prop> <value>")
     def cmd_clip(self, args: str) -> None:
         """Edit a clip property (vol, pan, start, end, sig)."""
         if self._mode != "arranger":
@@ -1713,8 +1957,7 @@ class CommandInterface:
             return
         self._emit(f"  \u2713 {track} bar {bar} {prop} \u2192 {value}")
 
-    @command("loop", "arranger", "set arrangement loop bracket",
-             usage="loop <start-bar> <end-bar>")
+    @command("loop", "arranger", "set arrangement loop bracket", usage="loop <start-bar> <end-bar>")
     def cmd_loop(self, args: str) -> None:
         """Set the arrangement loop start/end bars."""
         if self._mode != "arranger":
@@ -1733,8 +1976,7 @@ class CommandInterface:
         self.seq._notify({"type": "ui", "loop_start": start, "loop_end": end})
         self._emit(f"  \u2713 Loop: bars {start}\u2013{end}")
 
-    @command("goto", "arranger", "scroll arranger to bar",
-             usage="goto <bar>")
+    @command("goto", "arranger", "scroll arranger to bar", usage="goto <bar>")
     def cmd_goto(self, args: str) -> None:
         """Scroll the arranger viewport to a specific bar."""
         if self._mode != "arranger":
@@ -1748,8 +1990,9 @@ class CommandInterface:
         self.seq._notify({"type": "ui", "arranger_goto": bar})
         self._emit(f"  \u2713 Scrolled to bar {bar}")
 
-    @command("fork", "patterns", "duplicate pattern under new name",
-             usage="fork <pattern> as <name>")
+    @command(
+        "fork", "patterns", "duplicate pattern under new name", usage="fork <pattern> as <name>"
+    )
     def cmd_fork(self, args: str) -> None:
         """Duplicate a pattern and store it under a new name."""
         parts = args.split()
@@ -1799,14 +2042,12 @@ class CommandInterface:
                 # Drill up from sound → track kit overview
                 self._rack_sound = None
                 self._emit(f"  ✓ Back to {track_name} kit")
-                self.seq._notify({"type": "rack_focus", "track": track_name,
-                                  "sound": None})
+                self.seq._notify({"type": "rack_focus", "track": track_name, "sound": None})
             else:
                 # Drill up from track → no focus
                 self._rack_track = None
                 self._emit("  ✓ Rack focus cleared")
-                self.seq._notify({"type": "rack_focus", "track": None,
-                                  "sound": None})
+                self.seq._notify({"type": "rack_focus", "track": None, "sound": None})
             return True
 
         if cmd in ("set", "params", "preset", "reset", "kit"):
@@ -1814,12 +2055,12 @@ class CommandInterface:
                 # Route set to the focused sound: kit <sound> <param> <value>
                 self._output.extend(
                     self._synth_dispatcher.dispatch(
-                        track_name, f"kit {self._rack_sound} {args}".strip())
+                        track_name, f"kit {self._rack_sound} {args}".strip()
+                    )
                 )
             else:
                 self._output.extend(
-                    self._synth_dispatcher.dispatch(
-                        track_name, f"{cmd} {args}".strip())
+                    self._synth_dispatcher.dispatch(track_name, f"{cmd} {args}".strip())
                 )
             return True
         if cmd == "focus":
@@ -1838,14 +2079,16 @@ class CommandInterface:
         # Check if target is a sound in the current kit
         if self._rack_track:
             track = self.seq.tracks.get(self._rack_track)
-            if (track and track.instrument == "drum"
-                    and isinstance(track.patch, dict)
-                    and target in track.patch
-                    and isinstance(track.patch[target], dict)):
+            if (
+                track
+                and track.instrument == "drum"
+                and isinstance(track.patch, dict)
+                and target in track.patch
+                and isinstance(track.patch[target], dict)
+            ):
                 self._rack_sound = target
                 self._emit(f"  ✓ Rack focus → {self._rack_track} → {target}")
-                self.seq._notify({"type": "rack_focus",
-                                  "track": self._rack_track, "sound": target})
+                self.seq._notify({"type": "rack_focus", "track": self._rack_track, "sound": target})
                 return
 
         # Otherwise treat as a track name
@@ -1996,8 +2239,19 @@ class CommandInterface:
 
         # ── Modal re-routing ─────────────────────────────────────────────
         # Commands whose meaning depends on self._mode.
-        _MODAL = {"put", "clear", "mute", "show", "hide", "set",
-                  "params", "preset", "reset", "focus", "back"}
+        _MODAL = {
+            "put",
+            "clear",
+            "mute",
+            "show",
+            "hide",
+            "set",
+            "params",
+            "preset",
+            "reset",
+            "focus",
+            "back",
+        }
         if cmd in _MODAL:
             if self._mode == "arranger":
                 handled = self._handle_arranger(cmd, args)
@@ -2015,9 +2269,23 @@ class CommandInterface:
         logger.debug("cmd: %s %s", cmd, args)
 
         PATTERN_COMMANDS = {
-            "put", "show", "clear", "euclid", "arp", "vel", "remove",
-            "swing", "auto", "replace", "transpose", "mute", "unmute",
-            "solo", "fold", "unfold", "select",
+            "put",
+            "show",
+            "clear",
+            "euclid",
+            "arp",
+            "vel",
+            "remove",
+            "swing",
+            "auto",
+            "replace",
+            "transpose",
+            "mute",
+            "unmute",
+            "solo",
+            "fold",
+            "unfold",
+            "select",
         }
         is_meta = cmd in self._META_COMMANDS
 
@@ -2042,7 +2310,7 @@ class CommandInterface:
                 self._undo_stack.append((hist_id, snapshot))
                 self._redo_stack.clear()
                 if len(self._undo_stack) > self._max_undo:
-                    self._undo_stack = self._undo_stack[-self._max_undo:]
+                    self._undo_stack = self._undo_stack[-self._max_undo :]
 
             if cmd in PATTERN_COMMANDS and args:
                 pat_name = args.split()[0]

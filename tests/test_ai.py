@@ -78,8 +78,9 @@ class TestAIContext:
 
 class TestHandleAIRequest:
     def test_missing_api_key(self, chat):
-        with patch.dict("os.environ", {}, clear=True), pytest.raises(
-            ValueError, match="ANTHROPIC_API_KEY"
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            pytest.raises(ValueError, match="ANTHROPIC_API_KEY"),
         ):
             handle_ai_request(chat, AIRequest(message="test"))
 

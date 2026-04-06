@@ -40,9 +40,7 @@ def identify_notes(midi_notes: list[int]) -> str | None:
     return chord.identify()
 
 
-def degree_to_midi(
-    degrees: list[int], root: str, scale_name: str, octave: int = 3
-) -> list[int]:
+def degree_to_midi(degrees: list[int], root: str, scale_name: str, octave: int = 3) -> list[int]:
     """Convert 1-indexed scale degrees to MIDI note numbers.
 
     >>> degree_to_midi([1, 3, 5], "C", "major", octave=4)
