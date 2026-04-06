@@ -768,6 +768,33 @@ class CommandInterface:
         else:
             self._emit("Usage: snap <on|off>")
 
+    @command("identify", "other", "identify the chord in a pattern",
+             usage="identify <pattern>",
+             hint_args=["<pattern>"])
+    def cmd_identify(self, args: str) -> None:
+        from core.theory import identify_notes
+
+        pat_name = args.strip()
+        if not pat_name:
+            self._emit("Usage: identify <pattern>")
+            return
+        if pat_name not in self.seq.patterns:
+            self._emit(f"  Pattern '{pat_name}' not found.")
+            return
+        pat = self.seq.patterns[pat_name]
+        all_notes: set[int] = set()
+        for step_data in pat.data.values():
+            for note, _vel, _gate in step_data:
+                all_notes.add(note)
+        if not all_notes:
+            self._emit(f"  Pattern '{pat_name}' is empty — no notes to identify.")
+            return
+        result = identify_notes(sorted(all_notes))
+        if result:
+            self._emit(f"  ✓ {pat_name}: {result}")
+        else:
+            self._emit(f"  Could not identify chord in '{pat_name}'")
+
     @command("swing", "generators", "set swing amount",
              usage="swing <pat> <0-100> [note]",
              hint_args=["<pattern>", "<0-100>", "[note]"])

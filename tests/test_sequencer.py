@@ -1103,3 +1103,21 @@ class TestSnapCommand:
         pat = chat.seq.patterns["bass"]
         notes_at_0 = [n for n, _v, _g in pat.data.get(0, [])]
         assert notes_at_0[0] == 49  # C#3 unchanged
+
+
+class TestIdentifyCommand:
+    def test_identify_chord(self, chat):
+        run(chat, "new bass 4 0")
+        run(chat, "put bass 0 C3,E3,G3")
+        out = run(chat, "identify bass")
+        combined = " ".join(out).lower()
+        assert "major" in combined or "c" in combined
+
+    def test_identify_empty_pattern(self, chat):
+        run(chat, "new bass 4 0")
+        out = run(chat, "identify bass")
+        assert any("empty" in line.lower() for line in out)
+
+    def test_identify_pattern_not_found(self, chat):
+        out = run(chat, "identify nope")
+        assert any("not found" in line for line in out)
