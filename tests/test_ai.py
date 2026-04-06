@@ -163,3 +163,17 @@ class TestHandleAIRequest:
         assert len(result["commands"]) == 1
         assert "Done!" in result["comments"]
         assert mock_client.messages.create.call_count == 2
+
+
+class TestKeyContext:
+    def test_ai_context_includes_key(self, chat):
+        chat.seq.key_root = "C"
+        chat.seq.key_scale = "minor"
+        chat.seq.snap_enabled = True
+        ctx = build_ai_context(chat, UIContext())
+        assert "C" in ctx and "minor" in ctx
+        assert "snap" in ctx.lower()
+
+    def test_ai_context_no_key(self, chat):
+        ctx = build_ai_context(chat, UIContext())
+        assert "Key:" not in ctx

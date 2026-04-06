@@ -118,6 +118,11 @@ class ChatInterface:
                 ui_lines.append("Recent commands:\n  " + "\n  ".join(recent))
             if ui_lines:
                 parts.append("UI CONTEXT:\n" + "\n".join(ui_lines))
+        if self.cmd.seq.key_root and self.cmd.seq.key_scale:
+            snap_str = "on" if self.cmd.seq.snap_enabled else "off"
+            parts.append(
+                f"Key: {self.cmd.seq.key_root} {self.cmd.seq.key_scale} (snap: {snap_str})"
+            )
         return "\n\n".join(parts)
 
     def handle(self, req: AIRequest) -> dict:
