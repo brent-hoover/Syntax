@@ -1,6 +1,6 @@
 """Music theory bridge — wraps pytheory, returns MIDI integers."""
 
-from pytheory import Chord, TonedScale
+from pytheory import Chord, Key, TonedScale
 
 
 def chord_notes(symbol: str, octave: int = 3) -> list[int]:
@@ -68,3 +68,32 @@ def available_scales() -> list[str]:
     """Return all scale names supported by pytheory."""
     ts = TonedScale(tonic="C4")
     return list(ts.scales)
+
+
+def progression_chords(numerals: str, key_str: str, octave: int = 3) -> list[list[int]]:
+    """Generate a chord progression from Roman numerals.
+
+    key_str format: "<root><maj|min>" e.g. "Cmaj", "F#min"
+    numerals format: "I-IV-V-I" (dash-separated)
+
+    >>> progression_chords("I-IV-V-I", "Cmaj")
+    [[48, 52, 55], [53, 57, 60], [55, 59, 62], [48, 52, 55]]
+    """
+    if key_str.endswith("min"):
+        root, mode = key_str[:-3], "minor"
+    elif key_str.endswith("maj"):
+        root, mode = key_str[:-3], "major"
+    else:
+        root, mode = key_str, "major"
+    key = Key(root, mode)
+    numeral_list = [n.strip() for n in numerals.split("-")]
+    chords = key.progression(*numeral_list)
+    result = []
+    for chord in chords:
+        midi_notes = [tone.midi for tone in chord.tones]
+        # pytheory defaults to octave 4 — shift to requested octave
+        if midi_notes:
+            offset = (octave - 4) * 12
+            midi_notes = [n + offset for n in midi_notes]
+        result.append(midi_notes)
+    return result

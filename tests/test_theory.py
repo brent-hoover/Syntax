@@ -5,6 +5,7 @@ from core.theory import (
     chord_notes,
     degree_to_midi,
     identify_notes,
+    progression_chords,
     scale_notes,
     snap_to_scale,
 )
@@ -101,3 +102,27 @@ class TestAvailableScales:
         scales = available_scales()
         for name in ("major", "minor", "dorian", "mixolydian"):
             assert name in scales, f"Missing scale: {name}"
+
+
+class TestProgressionChords:
+    def test_I_IV_V_I_major(self):
+        chords = progression_chords("I-IV-V-I", "Cmaj")
+        assert len(chords) == 4
+        assert all(isinstance(c, list) for c in chords)
+        assert all(isinstance(n, int) for c in chords for n in c)
+        # First and last should be the same (both I)
+        assert chords[0] == chords[3]
+
+    def test_minor_key(self):
+        chords = progression_chords("i-iv-VII", "Cmin")
+        assert len(chords) == 3
+
+    def test_ii_V_I(self):
+        chords = progression_chords("ii-V-I", "Cmaj")
+        assert len(chords) == 3
+
+    def test_octave_shift(self):
+        chords_3 = progression_chords("I", "Cmaj", octave=3)
+        chords_4 = progression_chords("I", "Cmaj", octave=4)
+        # Octave 3 root should be 12 semitones below octave 4
+        assert chords_3[0][0] == chords_4[0][0] - 12
