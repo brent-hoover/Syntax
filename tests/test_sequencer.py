@@ -1149,3 +1149,38 @@ class TestProgressionCommand:
         run(chat, "new bass 12 0")
         out = run(chat, "progression bass i-iv-v Cmin")
         assert any("✓" in line for line in out)
+
+
+class TestScaleKeyword:
+    def test_arp_scale(self, chat):
+        run(chat, "new bass 8 0")
+        run(chat, "key C major")
+        out = run(chat, "arp bass scale up")
+        assert any("✓" in line for line in out)
+        pat = chat.seq.patterns["bass"]
+        for s in range(8):
+            assert len(pat.data.get(s, [])) > 0
+
+    def test_arp_scale_requires_key(self, chat):
+        run(chat, "new bass 8 0")
+        out = run(chat, "arp bass scale up")
+        assert any("key" in line.lower() for line in out)
+
+    def test_euclid_scale(self, chat):
+        run(chat, "new bass 8 0")
+        run(chat, "key C minor")
+        out = run(chat, "euclid bass 5 scale")
+        assert any("✓" in line for line in out)
+        pat = chat.seq.patterns["bass"]
+        filled = sum(1 for s in range(8) if pat.data.get(s, []))
+        assert filled == 5
+
+    def test_euclid_scale_requires_key(self, chat):
+        run(chat, "new bass 8 0")
+        out = run(chat, "euclid bass 5 scale")
+        assert any("key" in line.lower() for line in out)
+
+    def test_arp_explicit_notes_still_works(self, chat):
+        run(chat, "new bass 8 0")
+        out = run(chat, "arp bass C3,E3,G3 up")
+        assert any("✓" in line for line in out)

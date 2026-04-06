@@ -611,12 +611,12 @@ class CommandInterface:
     # ── Generators ────────────────────────────────────────────────────────
 
     @command("euclid", "generators", "distribute hits evenly",
-             usage="euclid <pat> <hits> [notes] [vel]",
-             hint_args=["<pattern>", "<hits>", "[notes]", "[vel]"])
+             usage="euclid <pat> <hits> [notes|scale] [vel]",
+             hint_args=["<pattern>", "<hits>", "[notes|scale]", "[vel]"])
     def cmd_euclid(self, args: str) -> None:
         parts = args.split()
         if len(parts) < 2:
-            self._emit("Usage: euclid <pattern> <hits> [notes] [velocity]")
+            self._emit("Usage: euclid <pattern> <hits> [notes|scale] [velocity]")
             return
         pat_name, hits = parts[0], int(parts[1])
         note_str = parts[2] if len(parts) > 2 else "C3"
@@ -625,7 +625,14 @@ class CommandInterface:
             self._emit(f"  Pattern '{pat_name}' not found.")
             return
         pat = self.seq.patterns[pat_name]
-        notes = self._parse_notes(note_str)
+        if note_str.lower() == "scale":
+            if not self.seq.key_root or not self.seq.key_scale:
+                self._emit("  Set a key first: key <root> <scale>")
+                return
+            from core.theory import scale_notes
+            notes = scale_notes(self.seq.key_root, self.seq.key_scale)
+        else:
+            notes = self._parse_notes(note_str)
         steps = self.euclidean_rhythm(hits, pat.steps)
         pat.clear()
         for s in steps:
@@ -634,20 +641,27 @@ class CommandInterface:
         self._emit(f"  ✓ Euclidean({hits},{pat.steps}) → steps {steps}")
 
     @command("arp", "generators", "arpeggiator",
-             usage="arp <pat> <notes> <style>",
-             hint_args=["<pattern>", "<notes>", "<up|down|updown|random>"])
+             usage="arp <pat> <notes|scale> <style>",
+             hint_args=["<pattern>", "<notes|scale>", "<up|down|updown|random>"])
     def cmd_arp(self, args: str) -> None:
         import random as rnd
         parts = args.split(None, 2)
         if len(parts) < 3:
-            self._emit("Usage: arp <pattern> <notes> <up|down|updown|random>")
+            self._emit("Usage: arp <pattern> <notes|scale> <up|down|updown|random>")
             return
         pat_name, note_str, style = parts
         if pat_name not in self.seq.patterns:
             self._emit(f"  Pattern '{pat_name}' not found.")
             return
         pat = self.seq.patterns[pat_name]
-        notes = self._parse_notes(note_str)
+        if note_str.lower() == "scale":
+            if not self.seq.key_root or not self.seq.key_scale:
+                self._emit("  Set a key first: key <root> <scale>")
+                return
+            from core.theory import scale_notes
+            notes = scale_notes(self.seq.key_root, self.seq.key_scale)
+        else:
+            notes = self._parse_notes(note_str)
         if style == "up":
             seq = notes
         elif style == "down":
