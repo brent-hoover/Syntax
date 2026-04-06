@@ -82,6 +82,7 @@ core/
   engine.py         — Sequencer (MIDI port, playback thread, _fire_notes routing)
   interface.py      — CommandInterface (all commands, @-prefix dispatch, synth mode)
   synth_dispatch.py — SynthDispatcher (handles @synth_name set/params/preset/reset)
+  theory.py         — Music theory bridge (wraps pytheory → MIDI integers)
 
 audio/
   voice.py          — Voice base class (PARAMS dict, patch support, render() interface)
@@ -160,11 +161,30 @@ Client → Server: `{"type": "command", "line": "..."}`
 
 ## Command System
 
-The `handle()` method is a flat `if/elif` dispatcher. Commands: `play`, `stop`, `bpm`, `new`, `list`, `delete`, `mute`, `put`, `clear`, `show`, `euclid`, `arp`, `cc`, `pc`, `panic`, `ports`, `drums`, `save`, `load`, `help`, `quit`. Track commands: `mktrack`, `tracks`, `assign`, `output`, `instrument`.
+The `handle()` method is a flat `if/elif` dispatcher. Commands: `play`, `stop`, `bpm`, `new`, `list`, `delete`, `mute`, `put`, `clear`, `show`, `euclid`, `arp`, `cc`, `pc`, `panic`, `ports`, `drums`, `save`, `load`, `help`, `quit`. Track commands: `mktrack`, `tracks`, `assign`, `output`, `instrument`. Theory commands: `chord`, `key`, `degree`, `snap`, `identify`, `progression`.
 
 Step specifiers support: individual (`0,4,8`), ranges (`0-15`), and stride (`0-15:2`).
 
 Key helpers: `note_name_to_midi()`, `midi_to_note_name()`, `parse_note_list()`. `DRUM_MAP` maps names like "kick"→36, "snare"→38.
+
+### Music Theory (pytheory integration)
+
+`core/theory.py` wraps [pytheory](https://pytheory.kennethreitz.org/) with stateless functions that accept/return MIDI integers and plain strings. No pytheory types leak into the rest of the codebase.
+
+**Global key state** lives on `Sequencer` (`key_root`, `key_scale`, `snap_enabled`) and is included in `get_state()`, save/load, and the AI context block.
+
+**Theory commands:**
+
+- `chord <pat> [steps] <symbol>` — place chord tones (e.g., `chord bass Cm7`, `chord bass 0,4,8 Gmaj7`)
+- `key <root> <scale> | key off` — set global musical key (e.g., `key C minor`)
+- `degree <pat> <steps> <degrees>` — place 1-indexed scale degrees (requires key)
+- `snap on|off` — quantize `put` notes to nearest in-scale pitch (requires key)
+- `identify <pat>` — name the chord in a pattern via pytheory's chord identification
+- `progression <pat> <numerals> <key>` — generate chord progressions (e.g., `progression bass I-IV-V-I Cmaj`)
+
+**Scale-aware generators:** `arp` and `euclid` accept the keyword `scale` in place of explicit notes when a key is set (e.g., `arp bass scale updown`).
+
+**AI integration:** All theory commands auto-register as AI tools. The current key/snap state is appended to the AI context block so Frank can use theory-aware commands intelligently.
 
 ### Audio / Synth commands
 
