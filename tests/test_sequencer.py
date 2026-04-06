@@ -1005,3 +1005,43 @@ class TestChordCommand:
     def test_chord_no_args(self, chat):
         out = run(chat, "chord")
         assert any("Usage" in line for line in out)
+
+
+class TestKeyCommand:
+    def test_set_key(self, chat):
+        out = run(chat, "key C minor")
+        assert any("✓" in line or "Key" in line for line in out)
+        assert chat.seq.key_root == "C"
+        assert chat.seq.key_scale == "minor"
+
+    def test_key_off(self, chat):
+        run(chat, "key C minor")
+        out = run(chat, "key off")
+        assert chat.seq.key_root is None
+        assert chat.seq.key_scale is None
+
+    def test_key_no_args_shows_current(self, chat):
+        run(chat, "key C minor")
+        out = run(chat, "key")
+        combined = " ".join(out)
+        assert "C" in combined and "minor" in combined
+
+    def test_key_no_args_no_key(self, chat):
+        out = run(chat, "key")
+        assert any("No key" in line or "Usage" in line for line in out)
+
+    def test_key_in_state(self, chat):
+        run(chat, "key D dorian")
+        state = chat.seq.get_state()
+        assert state["key_root"] == "D"
+        assert state["key_scale"] == "dorian"
+
+    def test_key_save_load(self, chat, tmp_path):
+        run(chat, "key E minor")
+        path = str(tmp_path / "test.json")
+        chat.seq.save(path)
+        run(chat, "key off")
+        assert chat.seq.key_root is None
+        chat.seq.load(path)
+        assert chat.seq.key_root == "E"
+        assert chat.seq.key_scale == "minor"

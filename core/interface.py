@@ -689,6 +689,34 @@ class CommandInterface:
                 pat.set_step(s, n, 100)
         self._emit(f"  ✓ Chord {symbol} → {len(step_list)} step(s), {len(notes)} note(s)")
 
+    @command("key", "other", "set global musical key",
+             usage="key <root> <scale> | key off",
+             hint_args=["<root>", "<scale>"])
+    def cmd_key(self, args: str) -> None:
+        parts = args.split()
+        if not parts:
+            if self.seq.key_root:
+                self._emit(f"  Key: {self.seq.key_root} {self.seq.key_scale}")
+            else:
+                self._emit("  No key set. Usage: key <root> <scale> | key off")
+            return
+        if parts[0].lower() == "off":
+            self.seq.key_root = None
+            self.seq.key_scale = None
+            self._emit("  ✓ Key cleared")
+            return
+        if len(parts) < 2:
+            self._emit("Usage: key <root> <scale> | key off")
+            return
+        root, scale_name = parts[0], parts[1].lower()
+        from core.theory import available_scales
+        if scale_name not in available_scales():
+            self._emit(f"  Unknown scale '{scale_name}'. Try: major, minor, dorian, ...")
+            return
+        self.seq.key_root = root
+        self.seq.key_scale = scale_name
+        self._emit(f"  ✓ Key set to {root} {scale_name}")
+
     @command("swing", "generators", "set swing amount",
              usage="swing <pat> <0-100> [note]",
              hint_args=["<pattern>", "<0-100>", "[note]"])

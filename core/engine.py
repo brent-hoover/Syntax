@@ -28,6 +28,9 @@ class Sequencer:
         self.tracks: dict[str, Track] = {}
         self.arrangement: Arrangement = Arrangement()
         self.song_mode: bool = False
+        self.key_root: str | None = None
+        self.key_scale: str | None = None
+        self.snap_enabled: bool = False
         self.audio = None  # AudioEngine — injected by server/desktop after init
         settings = _load_settings()
         self.octave_offset: int = settings.get("octave_offset", 0)
@@ -354,6 +357,9 @@ class Sequencer:
             "drum_map": {v: k for k, v in DRUM_MAP.items()},
             "arrangement": self.arrangement.to_dict(),
             "song_mode": self.song_mode,
+            "key_root": self.key_root,
+            "key_scale": self.key_scale,
+            "snap_enabled": self.snap_enabled,
         }
 
     def describe(self) -> str:
@@ -458,6 +464,9 @@ class Sequencer:
             "drum_map": dict(DRUM_MAP),
             "arrangement": self.arrangement.to_dict(),
             "song_mode": self.song_mode,
+            "key_root": self.key_root,
+            "key_scale": self.key_scale,
+            "snap_enabled": self.snap_enabled,
         }
         path = Path(filepath)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -486,6 +495,9 @@ class Sequencer:
         else:
             self.arrangement = Arrangement()
         self.song_mode = data.get("song_mode", False)
+        self.key_root = data.get("key_root")
+        self.key_scale = data.get("key_scale")
+        self.snap_enabled = data.get("snap_enabled", False)
         logger.info(
             "Loaded %d patterns, %d arrangement clips from %s",
             len(self.patterns),
