@@ -214,7 +214,11 @@ class CommandInterface:
         return midi_to_note_name(midi_num, self.seq.octave_offset)
 
     def _parse_notes(self, text: str) -> list[int]:
-        return parse_note_list(text, self.seq.octave_offset)
+        notes = parse_note_list(text, self.seq.octave_offset)
+        if self.seq.snap_enabled and self.seq.key_root and self.seq.key_scale:
+            from core.theory import snap_to_scale
+            notes = [snap_to_scale(n, self.seq.key_root, self.seq.key_scale) for n in notes]
+        return notes
 
     def parse_steps(self, text: str, max_steps: int) -> list[int]:
         steps = []
@@ -742,6 +746,27 @@ class CommandInterface:
             n = notes[i % len(notes)]
             pat.set_step(s, n, 100)
         self._emit(f"  ✓ Degrees {degrees} across {len(step_list)} steps in '{pat_name}'")
+
+    @command("snap", "other", "toggle scale snapping for put",
+             usage="snap <on|off>",
+             hint_args=["<on|off>"])
+    def cmd_snap(self, args: str) -> None:
+        if not args.strip():
+            state = "on" if self.seq.snap_enabled else "off"
+            self._emit(f"  Snap is {state}")
+            return
+        val = args.strip().lower()
+        if val == "on":
+            if not self.seq.key_root or not self.seq.key_scale:
+                self._emit("  Set a key first: key <root> <scale>")
+                return
+            self.seq.snap_enabled = True
+            self._emit("  ✓ Snap on")
+        elif val == "off":
+            self.seq.snap_enabled = False
+            self._emit("  ✓ Snap off")
+        else:
+            self._emit("Usage: snap <on|off>")
 
     @command("swing", "generators", "set swing amount",
              usage="swing <pat> <0-100> [note]",

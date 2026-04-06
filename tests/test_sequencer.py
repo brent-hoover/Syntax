@@ -1065,3 +1065,41 @@ class TestDegreeCommand:
     def test_degree_no_args(self, chat):
         out = run(chat, "degree")
         assert any("Usage" in line for line in out)
+
+
+class TestSnapCommand:
+    def test_snap_on(self, chat):
+        run(chat, "key C major")
+        out = run(chat, "snap on")
+        assert any("✓" in line for line in out)
+        assert chat.seq.snap_enabled is True
+
+    def test_snap_off(self, chat):
+        run(chat, "key C major")
+        run(chat, "snap on")
+        out = run(chat, "snap off")
+        assert chat.seq.snap_enabled is False
+
+    def test_snap_requires_key(self, chat):
+        out = run(chat, "snap on")
+        assert any("key" in line.lower() for line in out)
+
+    def test_put_with_snap(self, chat):
+        run(chat, "new bass 4 0")
+        run(chat, "key C major")
+        run(chat, "snap on")
+        # C#3 (49) should snap to C3 (48) or D3 (50)
+        run(chat, "put bass 0 C#3")
+        pat = chat.seq.patterns["bass"]
+        notes_at_0 = [n for n, _v, _g in pat.data.get(0, [])]
+        assert len(notes_at_0) == 1
+        assert notes_at_0[0] in (48, 50)
+
+    def test_put_without_snap_no_change(self, chat):
+        run(chat, "new bass 4 0")
+        run(chat, "key C major")
+        # snap is off by default
+        run(chat, "put bass 0 C#3")
+        pat = chat.seq.patterns["bass"]
+        notes_at_0 = [n for n, _v, _g in pat.data.get(0, [])]
+        assert notes_at_0[0] == 49  # C#3 unchanged
