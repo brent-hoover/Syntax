@@ -79,8 +79,8 @@ _COMMAND_DETAILS: dict[str, str] = {
         "Set notes at steps.\nUsage: put <pattern> <steps> <notes> [velocity] [gate]"
         "\nSteps: 0,4,8 | 0-15 | 0-15:2\nNotes: C3 | kick | 60 | C3,E3,G3"
     ),
-    "euclid": "Euclidean rhythm.\nUsage: euclid <pattern> <hits> [notes] [vel]",
-    "arp": "Arpeggiator.\nUsage: arp <pattern> <notes> <up|down|updown|random>",
+    "euclid": "Euclidean rhythm.\nUsage: euclid <pattern> <hits> [notes|scale] [vel]",
+    "arp": "Arpeggiator.\nUsage: arp <pattern> <notes|scale> <up|down|updown|random>",
     "clear": "Clear pattern steps.\nUsage: clear <pattern> [steps] [note]",
     "swing": "Set swing amount.\nUsage: swing <pattern> <0-100> [note]",
     "vel": "Change velocity of existing hits.\nUsage: vel <pattern> <steps> <note> <velocity>",
@@ -102,6 +102,28 @@ _COMMAND_DETAILS: dict[str, str] = {
     "octave": "Set note naming convention.\nUsage: octave <element|yamaha|ableton>",
     "drummap": "Edit drum name mappings.\nUsage: drummap <name> <note> | reset",
     "new": "Create pattern.\nUsage: new <name> [steps] [channel]",
+    "chord": (
+        "Place chord tones on a pattern."
+        "\nUsage: chord <pat> [steps] <symbol>"
+        "\nExamples: chord bass Cm7 | chord bass 0,4,8 Gmaj7"
+    ),
+    "key": (
+        "Set global musical key."
+        "\nUsage: key <root> <scale> | key off"
+        "\nExamples: key C minor | key F# dorian | key off"
+    ),
+    "degree": (
+        "Place scale degrees on a pattern. Requires key."
+        "\nUsage: degree <pat> <steps> <degrees>"
+        "\nExamples: degree bass 0-15 1,3,5"
+    ),
+    "snap": "Toggle scale snapping for put.\nUsage: snap <on|off>",
+    "identify": "Identify the chord in a pattern.\nUsage: identify <pattern>",
+    "progression": (
+        "Generate a chord progression."
+        "\nUsage: progression <pat> <numerals> <key>"
+        "\nExamples: progression bass I-IV-V-I Cmaj"
+    ),
 }
 
 
