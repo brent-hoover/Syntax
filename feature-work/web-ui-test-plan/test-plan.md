@@ -42,17 +42,17 @@ Each one makes test results untrustworthy, which feeds the "fixes don't converge
 
 | # | Problem | Evidence | Effect | Fix | kata |
 |---|---|---|---|---|---|
-| H1 | One server for the whole UI test session | `server` fixture is `scope="session"` | State leaks between tests: BPM, key, snap, arrangement, drum map, undo history, project macros. `reset` does not help: it keeps BPM, key, snap, arrangement and drum map (`cmd_reset`, `core/interface.py:1908`), and it is mode-routed, so in rack/synth mode it can reset synth parameters instead. `POST /api/session` keeps history, undo stacks and project macros. | A fresh server process per test (or per test module, if too slow), each with its own persistence directory. A test-only full reset is an option only after `wgq1` gives one complete `from_session`. | `n6s4` |
-| H2 | Tests read and write the developer's real autosave | `AUTOSAVE_PATH = Path(__file__).parent / ".autosave.json"`; `_autoload()` runs on import; `atexit` autosave | Two paths: (a) `tests/test_server.py` imports `server` at collection time, so the pytest process autoloads the developer's session and autosaves test state to it at exit; (b) the UI subprocess does the same. | Persistence path from an env var, set before the first `server` import (e.g. in `conftest.py` at module level) and in the UI subprocess env. It must stay in force through shutdown. | `y2zm` |
+| H1 | One server for the whole UI test session | `server` fixture is `scope="session"` | State leaks between tests: BPM, key, snap, arrangement, drum map, undo history, project macros. `reset` does not help: it keeps BPM, key, snap, arrangement and drum map (`cmd_reset`, `core/interface.py:1908`), and it is mode-routed, so in rack/synth mode it can reset synth parameters instead. `POST /api/session` keeps history, undo stacks and project macros. | A fresh server process per test, each with its own persistence directory. Process reuse is allowed only after a complete function-scoped reset exists (earliest: after `wgq1` gives one complete `from_session`). Per-module reuse is not enough: all UI tests are in one module. | `n6s4` |
+| H2 | Tests read and write the developer's real files | `AUTOSAVE_PATH = Path(__file__).parent / ".autosave.json"`; `_autoload()` runs on import; `atexit` autosave. `SETTINGS_FILE` (`settings.json`, tracked in git) is written by commands such as `octave` (`_save_settings`, `core/helpers.py:34`). | Two paths: (a) `tests/test_server.py` imports `server` at collection time, so the pytest process autoloads the developer's session and autosaves test state to it at exit; (b) the UI subprocess does the same. Both can also change `settings.json`, and later servers read it back. | Autosave and settings paths from env vars, set before the first `server` import (e.g. in `conftest.py` at module level) and in the UI subprocess env. They must stay in force through shutdown. | `y2zm` |
 | H3 | Fixed sleeps | `page.wait_for_timeout(500)` after every command | Slow → flaky false failures; fast → hides races. A generic "state arrived" wait is not enough: a command can emit `state` twice (`_notify_state()` at `core/interface.py:2320`, then `server.py:170`), so a stale second message can satisfy the next wait. A log wait can match the local `> line` echo. | (1) Before the first command, wait for the initial `state` message. (2) After each command, wait for that command's own visible result (the DOM change or its output line). If that is not possible, the server sends an ack that carries a client-supplied command id. | `4whe` |
-| H4 | Real MIDI port in UI tests | `_mock_midi_port` is skipped when `server` is used | Port exhaustion on macOS; fails on Linux CI without ALSA. | Fake output port, injected. | `4ar7` |
+| H4 | Real MIDI port in tests | `_mock_midi_port` is skipped when `server` is used. `tests/test_server.py` imports `server` at collection time, which builds a `Sequencer` and opens a real port before any autouse fixture runs. | Port exhaustion on macOS; fails on Linux CI without ALSA, even at collection. | Fake output port, injected before the first `server` import in the pytest process and in the UI subprocess. | `4ar7` |
 | H5 | Alpine.js from CDN, floating major | `alpinejs@3` from jsdelivr in `index.html` | UI tests need network access; an Alpine release can change behavior with no change in the repo. | Vendor a pinned Alpine into `static/`. Needs owner OK (dependency change). | after OK |
 | H6 | Browser state carries over | `log`, `aiLog`, `commandHistory`, `layoutWidth` are kept in `localStorage` | Stale log lines from older sessions look like current output. | New browser context per test (confirm the pytest-playwright default); manual `[FRESH]` already covers it. | `amax` |
 | H7 | Real audio device in UI tests | `server.py:134` starts `AudioEngine`, which opens `sounddevice.OutputStream` (`audio/engine.py:133`) | Startup can fail on a headless runner with no audio output. | Disable or fake the audio engine in the test server. Verify startup with no MIDI and no audio hardware. | `fsp3` |
 
 Exit check for this section:
 - `tests/test_ui.py` passes 10 times in a row in random order (plugin choice is a new dependency — ask first).
-- The mtime of `.autosave.json` in the repo does not change after a full `pytest` run.
+- The mtimes of `.autosave.json` and `settings.json` in the repo do not change after a full `pytest` run.
 
 ## 4. Test layers
 
@@ -106,10 +106,16 @@ Scenario: Undo of a key change updates the UI
   Then the state message reports key "C major"        # fails today (kxcd)
 
 Scenario Outline: Drum names stay correct
-  Given a drum pattern that uses a remapped drum name
+  Given drum pattern "drums" with a note on row "kick"
+  And "drummap kick 35" was run, so the row shows "kick" for note 35
   When I run "<action>"
-  Then the grid shows the correct drum name for each row
-  Examples: load | drummap edit | reset | undo of a drummap edit
+  Then the "drums" grid row for note <note> exists and shows "<label>"
+  Examples:
+    | action                      | note | label |
+    | save, then load the file    | 35   | kick  |
+    | drummap kick 36             | 36   | kick  |
+    | drummap reset               | 36   | kick  |
+    | undo                        | 36   | kick  |
 ```
 
 ### 5.2 Command input and WebSocket lifecycle
@@ -159,6 +165,7 @@ Scenario: A second tab sees changes made in the first
 
 Scenario: Listener-only events reach every tab
   Given patterns "drums" and "bass" exist and two tabs are open
+  And both tabs show "drums" selected and "bass" not selected
   When tab 1 runs "select bass"
   Then "bass" is selected in tab 1 and tab 2
 
@@ -183,7 +190,7 @@ Suspected (shared with `wgq1`):
 - `POST` merges macros (it never clears them) but replaces patterns. Old project macros survive a load.
 - A malformed file (valid JSON without `bpm`) gives a 500 error. The UI then shows a JSON parse error, not the cause.
 - `get_state` sends `drum_map` inverted (`{note: name}`); `save` writes `{name: note}`. One serializer must define one shape (`wgq1`).
-- `POST /api/session` and autosave change `chat.seq` without the command lock while the playback thread reads patterns (Frank).
+- `POST /api/session` clears and refills `chat.seq.patterns` without any lock, while the playback thread reads patterns (Frank). The command lock alone would not fix it: the playback step (`_run_pattern_step`) does not take that lock.
 
 Round trips — every path must keep every session field (`wgq1`):
 
@@ -211,10 +218,13 @@ Scenario: Loading a file without bpm shows a clear error
   Then the log names the missing field
   And the current session is unchanged
 
-Scenario: Session upload during playback is safe
+Scenario: Session upload during a playback step is safe        # L2
   Given playback is running with a populated pattern
+  And the test pauses the playback thread inside pattern iteration (a hook in the fake port)
   When a session is posted to /api/session
+  And the playback thread resumes
   Then no exception is logged by the playback thread
+  And each step plays either the whole old session or the whole new one
   And the state after the upload equals the uploaded session
 ```
 The first scenario changes the values between Save and Load so that a field missing from
@@ -240,10 +250,17 @@ Scenario: Playhead follows the step sent by the server
 Scenario: Playback sends the pattern's notes to the MIDI port   # L1, 4ar7
   Given a fake MIDI port that records messages
   And pattern "bass" on channel 0 with note C3 velocity 100 on step 0
-  When the sequencer plays one bar and stops
+  When the sequencer plays one bar
   Then the port received note_on C3, channel 0, velocity 100
   And a matching note_off
-  And no note is left sounding after stop
+
+Scenario: Stop releases notes that are still sounding            # L1, 4ar7
+  Given a fake MIDI port that records messages
+  And pattern "pad" with note C3 on step 0 and a gate of 16 steps
+  And playback has reached step 4, so C3 is still active
+  When I stop playback
+  Then the port received note_off C3
+  And no notes are active
 ```
 A pattern needs notes for the playhead tests: an empty pattern renders no grid rows
 (`getGridNotes`, `app.js:793`). Timing accuracy is an L4 (manual) check.
@@ -298,8 +315,8 @@ covers these manually. Automate one happy path per control; keep the rest manual
 | 4ar7 | MIDI output / playback loop | H4 + §5.5 MIDI-port scenario (L1) + playhead scenarios (L3) | L1, L3 |
 | g6c0 | Missing/bad args | Parametrized L1 test over all registered commands + §5.2 usage scenario | L1, L3 |
 | 60qm | Private access; events still reach UI | §5.3 listener-only scenario | L2, L3 |
-| n2ek | DRUM_MAP global state | §5.1 drum-name outline (load, drummap edit, reset, undo) | L1, L3 |
-| y2zm | Startup/shutdown autosave | H2 + restart scenario: restart restores last session; shutdown autosaves to the configured path | L2 |
+| n2ek | DRUM_MAP global state | §5.1 drum-name outline (load, drummap edit, drummap reset, undo) | L1, L3 |
+| y2zm | Startup/shutdown autosave | H2 + restart scenario: restart restores last session; shutdown autosaves to the configured path; tests never touch the repo `.autosave.json` or `settings.json` | L2 |
 | kc76 | Dispatch + mode routing | §5.6, run before and after the split | L1, L3 |
 | r5d5 | Coverage measures core/ and audio/ | Check: the coverage report lists `core/` and `audio/` | tooling |
 | kx39 | Type errors | `ty check` clean | tooling |
