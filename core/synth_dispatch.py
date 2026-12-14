@@ -78,7 +78,7 @@ class SynthDispatcher:
         if len(args) < 2 or len(args) % 2 != 0:
             return [f"  Usage: @{track_name} set <param> <value> [<param> <value> ...]"]
         result, err = self._resolve(track_name)
-        if err:
+        if result is None:
             return err
         track, voice_cls, params = result
         # Check for semantic params (e.g. brightness, character)
@@ -116,7 +116,7 @@ class SynthDispatcher:
     def _params(self, track_name: str) -> list[str]:
         """@<track> params  — list all params with current values."""
         result, err = self._resolve(track_name)
-        if err:
+        if result is None:
             return err
         track, voice_cls, params = result
         synth_name = track.instrument
@@ -148,7 +148,7 @@ class SynthDispatcher:
     def _reset(self, track_name: str) -> list[str]:
         """@<track> reset  — restore all params to defaults."""
         result, err = self._resolve(track_name)
-        if err:
+        if result is None:
             return err
         track, voice_cls, params = result
         track.patch = {k: p.default for k, p in params.items()}
@@ -165,7 +165,7 @@ class SynthDispatcher:
 
         # Resolve track to get synth name for preset directory
         result, err = self._resolve(track_name)
-        if err:
+        if result is None:
             return err
         track, voice_cls, params = result
         synth_name = track.instrument

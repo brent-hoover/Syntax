@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 import anthropic
+from anthropic.types import MessageParam, ToolParam, ToolResultBlockParam
 from pydantic import BaseModel
 
 from core.constants import DRUM_MAP, SCALE_INTERVALS
@@ -64,9 +65,9 @@ class ChatInterface:
         self._tools = ChatInterface._build_tool_definitions()
 
     @staticmethod
-    def _build_tool_definitions() -> list[dict]:
+    def _build_tool_definitions() -> list[ToolParam]:
         """Generate Anthropic tool definitions from the command registry."""
-        tools = []
+        tools: list[ToolParam] = []
         for cmd_def in _command_registry:
             if cmd_def.hidden or cmd_def.name in _AI_EXCLUDED_COMMANDS:
                 continue
@@ -154,7 +155,7 @@ class ChatInterface:
 
         logger.info("AI request: %s", req.message[:80])
         client = anthropic.Anthropic(api_key=api_key)
-        messages = [{"role": "user", "content": req.message}]
+        messages: list[MessageParam] = [{"role": "user", "content": req.message}]
 
         commands: list[str] = []
         comments: list[str] = []
@@ -175,7 +176,7 @@ class ChatInterface:
                 len(response.content),
             )
 
-            tool_results = []
+            tool_results: list[ToolResultBlockParam] = []
             for block in response.content:
                 if block.type == "text" and block.text.strip():
                     comments.append(block.text.strip())
@@ -217,7 +218,7 @@ def handle_ai_request(cmd: CommandInterface, req: AIRequest) -> dict:
 # ── Module-level shims for test backward compatibility ────────────────────────
 
 
-def build_tool_definitions() -> list[dict]:
+def build_tool_definitions() -> list[ToolParam]:
     return ChatInterface._build_tool_definitions()
 
 

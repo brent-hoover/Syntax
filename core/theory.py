@@ -1,6 +1,6 @@
 """Music theory bridge — wraps pytheory, returns MIDI integers."""
 
-from pytheory import Chord, Key, TonedScale
+from pytheory import Chord, Key, Tone, TonedScale
 
 
 def chord_notes(symbol: str, octave: int = 3) -> list[int]:
@@ -10,7 +10,7 @@ def chord_notes(symbol: str, octave: int = 3) -> list[int]:
     [48, 51, 55, 58]
     """
     chord = Chord.from_symbol(symbol, octave=octave)
-    return [tone.midi for tone in chord.tones]
+    return [_tone_midi(tone) for tone in chord.tones]
 
 
 def scale_notes(root: str, scale_name: str, octave: int = 3) -> list[int]:
@@ -21,7 +21,7 @@ def scale_notes(root: str, scale_name: str, octave: int = 3) -> list[int]:
     """
     ts = TonedScale(tonic=f"{root}{octave}")
     scale = ts[scale_name]
-    midi = [tone.midi for tone in scale.tones]
+    midi = [_tone_midi(tone) for tone in scale.tones]
     # pytheory includes the octave repeat — trim it
     if len(midi) > 1 and midi[-1] == midi[0] + 12:
         midi = midi[:-1]
@@ -95,3 +95,10 @@ def progression_chords(numerals: str, key_str: str, octave: int = 3) -> list[lis
             midi_notes = [n + offset for n in midi_notes]
         result.append(midi_notes)
     return result
+
+
+def _tone_midi(tone: Tone) -> int:
+    """Return the tone's MIDI number; pytheory returns None only for a tone without an octave."""
+    if tone.midi is None:
+        raise ValueError(f"Tone {tone} has no octave, so it has no MIDI note number")
+    return tone.midi

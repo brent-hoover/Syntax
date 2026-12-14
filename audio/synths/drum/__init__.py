@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
+from typing import Any
 
 import numpy as np
 
@@ -129,17 +130,18 @@ class DrumVoice(Voice):
         self.amplitude = velocity / 127.0
         self.active = True
         self._released = False
-        self._patch = patch or {}
+        # Any: the kit maps drum names to slot dicts, plus "_master_volume" to a float.
+        self._kit: dict[str, Any] = patch or {}
 
         # Look up which drum sound this note maps to
         drum_name = _NOTE_TO_NAME.get(note)
-        if drum_name is None or drum_name not in self._patch:
+        if drum_name is None or drum_name not in self._kit:
             logger.debug("DrumVoice: no kit slot for MIDI note %d", note)
             self.active = False
             self._engine: DrumEngine | None = None
             return
 
-        slot = self._patch[drum_name]
+        slot = self._kit[drum_name]
         engine_name = slot.get("engine", "pitch_sweep")
         engine_cls = ENGINE_REGISTRY.get(engine_name)
         if engine_cls is None:
@@ -159,7 +161,7 @@ class DrumVoice(Voice):
         self._slot_pan = float(slot.get("pan", 0.0))
 
         # Master volume from track-level
-        self._master_volume = float(self._patch.get("_master_volume", 1.0))
+        self._master_volume = float(self._kit.get("_master_volume", 1.0))
 
         # Biquad LP filter state
         self._cutoff = float(slot.get("cutoff", 20000.0))

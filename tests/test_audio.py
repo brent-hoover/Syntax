@@ -11,6 +11,8 @@ from audio.engine import AudioEngine
 from audio.synths.sine import SineVoice
 from audio.synths.subtr import SubtractiveVoice
 from audio.voice import Voice
+from core.pattern import Pattern
+from core.tracks import Track
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -591,3 +593,51 @@ class TestSamplerVoice:
         buf_after = v.render(256)
         rms_after = np.sqrt(np.mean(buf_after**2))
         assert rms_after < rms_before
+
+
+# ── Sequencer note routing ────────────────────────────────────────────────────
+
+
+class TestFireNotesRouting:
+    """Sequencer._fire_notes sends each note to MIDI, audio, or both per the track."""
+
+    @staticmethod
+    def _fire_one_note(ci, track: Track | None, audio: MagicMock | None) -> Pattern:
+        seq = ci.seq
+        seq.audio = audio
+        pat = Pattern("p")
+        if track is not None:
+            seq.tracks[track.name] = track
+            pat.track = track.name
+        seq._fire_notes(pat, [(60, 100, 1)], now=0.0)
+        return pat
+
+    def test_audio_track_with_instrument_plays_audio(self, sequencer):
+        audio = MagicMock()
+        track = Track("bass", output="audio", instrument="sine", patch={"attack": 0.1})
+        self._fire_one_note(sequencer, track, audio)
+        audio.note_on.assert_called_once_with(60, 100, "bass", patch={"attack": 0.1})
+        assert [n[:2] for n in sequencer.seq.audio_active_notes] == [(60, "bass")]
+        sequencer.seq.port.send.assert_not_called()
+
+    def test_audio_track_without_instrument_plays_no_audio(self, sequencer):
+        audio = MagicMock()
+        self._fire_one_note(sequencer, Track("bass", output="audio"), audio)
+        audio.note_on.assert_not_called()
+        assert sequencer.seq.audio_active_notes == []
+
+    def test_midi_track_plays_no_audio(self, sequencer):
+        audio = MagicMock()
+        self._fire_one_note(sequencer, Track("lead", output="midi", instrument="sine"), audio)
+        audio.note_on.assert_not_called()
+        sequencer.seq.port.send.assert_called_once()
+
+    def test_audio_track_without_audio_engine_plays_no_audio(self, sequencer):
+        self._fire_one_note(sequencer, Track("bass", output="audio", instrument="sine"), None)
+        assert sequencer.seq.audio_active_notes == []
+
+    def test_unassigned_pattern_plays_midi_only(self, sequencer):
+        audio = MagicMock()
+        self._fire_one_note(sequencer, None, audio)
+        audio.note_on.assert_not_called()
+        sequencer.seq.port.send.assert_called_once()

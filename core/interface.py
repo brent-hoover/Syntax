@@ -545,14 +545,16 @@ class CommandInterface:
             self._emit(f"  Pattern '{pat_name}' not found")
             return
         pat = self.seq.patterns[pat_name]
-        is_pct = val_str.endswith("%")
-        factor = 1.0 + float(val_str[:-1]) / 100.0 if is_pct else None
-        delta = None if is_pct else int(val_str)
+        if val_str.endswith("%"):
+            factor = 1.0 + float(val_str[:-1]) / 100.0
+            delta = 0
+        else:
+            factor = 1.0
+            delta = int(val_str)
         count = 0
         for step in pat.data:
             pat.data[step] = [
-                (n, max(1, min(127, round(v * factor) if is_pct else v + delta)), g)
-                for n, v, g in pat.data[step]
+                (n, max(1, min(127, round(v * factor) + delta)), g) for n, v, g in pat.data[step]
             ]
             count += len(pat.data[step])
         self._emit(f"  ✓ Adjusted {count} hit(s) in '{pat_name}' by {val_str}")
@@ -1110,7 +1112,8 @@ class CommandInterface:
     @command("ports", "midi", "list available MIDI ports")
     def cmd_ports(self, args: str) -> None:
         self._emit("  Output ports:")
-        for p in mido.get_output_names():
+        # mido installs get_output_names at import time via set_backend(), invisible to ty.
+        for p in mido.get_output_names():  # ty: ignore[missing-attribute]
             self._emit(f"    {p}")
 
     @command(
@@ -2016,7 +2019,7 @@ class CommandInterface:
         self._emit(f"  \u2713 Forked '{source}' \u2192 '{target}'")
 
     @command("quit", "other", "shutdown")
-    def cmd_quit(self, args: str) -> None:
+    def cmd_quit(self, args: str) -> bool:
         self.seq.close()
         self._emit("Bye!")
         return False
