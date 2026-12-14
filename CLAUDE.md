@@ -44,7 +44,7 @@ uv run uvicorn server:app --reload
 uv run python sequencer.py
 ```
 
-Dependencies managed via uv (Python >=3.13). `uv sync` to install.
+Dependencies managed via uv (Python >=3.13; `.python-version` pins 3.15). `uv sync` to install.
 
 ## Linting
 
