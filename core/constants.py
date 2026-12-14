@@ -34,8 +34,8 @@ DRUM_MAP: dict[str, int] = {
 
 _GM_DRUM_DEFAULTS: dict[str, int] = dict(DRUM_MAP)
 OCTAVE_PRESETS: dict[str, int] = {
-    "element": 0,   # MIDI 60 = C5 (Element, current default)
-    "yamaha": -1,   # MIDI 60 = C4 (Yamaha, Roland, Logic)
+    "element": 0,  # MIDI 60 = C5 (Element, current default)
+    "yamaha": -1,  # MIDI 60 = C4 (Yamaha, Roland, Logic)
     "ableton": -2,  # MIDI 60 = C3 (Ableton, Battery, FL Studio)
 }
 

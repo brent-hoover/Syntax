@@ -100,6 +100,7 @@ class TestPluckVoice:
 class TestPluckRegistration:
     def test_pluck_is_registered(self):
         from audio.registry import get_voice
+
         assert get_voice("pluck") is PluckVoice
 
 

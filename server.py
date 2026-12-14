@@ -77,10 +77,12 @@ def _autoload():
             chat._next_id = data.get("next_id", 1)
         if "tracks" in data:
             from core.tracks import Track
+
             for name, track_dict in data["tracks"].items():
                 chat.seq.tracks[name] = Track.from_dict(track_dict)
         if "arrangement" in data:
             from core.arrangement import Arrangement
+
             chat.seq.arrangement = Arrangement.from_dict(data["arrangement"])
         if "song_mode" in data:
             chat.seq.song_mode = data["song_mode"]
@@ -283,9 +285,11 @@ async def load_session(req: dict):
             chat.seq.tracks[name] = Track.from_dict(tdata)
     if "arrangement" in req:
         from core.arrangement import Arrangement
+
         chat.seq.arrangement = Arrangement.from_dict(req["arrangement"])
     else:
         from core.arrangement import Arrangement
+
         chat.seq.arrangement = Arrangement()
     chat.seq.song_mode = req.get("song_mode", False)
     chat.seq.sync_audio()

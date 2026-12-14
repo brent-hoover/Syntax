@@ -52,16 +52,10 @@ class FMVoice(Voice):
             default=0.1, min=0.001, max=10.0, scale="log", unit="s", label="Mod Release"
         ),
         # Amp envelope
-        "attack": Param(
-            default=0.01, min=0.001, max=10.0, scale="log", unit="s", label="Attack"
-        ),
-        "decay": Param(
-            default=0.3, min=0.001, max=10.0, scale="log", unit="s", label="Decay"
-        ),
+        "attack": Param(default=0.01, min=0.001, max=10.0, scale="log", unit="s", label="Attack"),
+        "decay": Param(default=0.3, min=0.001, max=10.0, scale="log", unit="s", label="Decay"),
         "sustain": Param(default=0.6, min=0.0, max=1.0, label="Sustain"),
-        "release": Param(
-            default=0.3, min=0.001, max=10.0, scale="log", unit="s", label="Release"
-        ),
+        "release": Param(default=0.3, min=0.001, max=10.0, scale="log", unit="s", label="Release"),
         "volume": Param(default=0.7, min=0.0, max=1.0, label="Volume"),
     }
 
@@ -72,15 +66,18 @@ class FMVoice(Voice):
             "help": "Frequency character preset",
         },
         "brightness": {
-            "min": 0.0, "max": 1.0,
+            "min": 0.0,
+            "max": 1.0,
             "help": "Modulation depth (0=mellow, 1=bright)",
         },
         "shimmer": {
-            "min": 0.0, "max": 1.0,
+            "min": 0.0,
+            "max": 1.0,
             "help": "How fast brightness fades (0=instant, 1=sustained)",
         },
         "body": {
-            "min": 0.0, "max": 1.0,
+            "min": 0.0,
+            "max": 1.0,
             "help": "Sustained modulation level",
         },
     }
@@ -91,9 +88,7 @@ class FMVoice(Voice):
         if name == "character":
             val = raw_val.lower()
             if val not in CHARACTER_RATIOS:
-                raise ValueError(
-                    f"must be one of: {', '.join(CHARACTER_RATIOS.keys())}"
-                )
+                raise ValueError(f"must be one of: {', '.join(CHARACTER_RATIOS.keys())}")
             ratio = CHARACTER_RATIOS[val]
             patch["ratio"] = ratio
             # Bell/glass/metallic benefit from zero feedback

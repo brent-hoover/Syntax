@@ -63,7 +63,7 @@ class MetallicEngine(DrumEngine):
             if idx >= self._decay_samples:
                 out[i] = 0.0
                 self._done = True
-                out[i + 1:] = 0.0
+                out[i + 1 :] = 0.0
                 break
 
             t = idx / self._decay_samples
@@ -77,8 +77,13 @@ class MetallicEngine(DrumEngine):
                     self._phases[j] -= 2.0 * math.pi
 
             x0 = raw
-            y0 = (self._b0 * x0 + self._b1 * self._x1 + self._b2 * self._x2
-                   - self._a1 * self._y1 - self._a2 * self._y2)
+            y0 = (
+                self._b0 * x0
+                + self._b1 * self._x1
+                + self._b2 * self._x2
+                - self._a1 * self._y1
+                - self._a2 * self._y2
+            )
             self._x2, self._x1 = self._x1, x0
             self._y2, self._y1 = self._y1, y0
 

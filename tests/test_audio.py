@@ -118,9 +118,11 @@ class TestSineVoice:
     def test_sustain_level(self):
         """After attack+decay, output magnitude should reflect sustain."""
         sr = Voice.SAMPLE_RATE
-        v = SineVoice(note=60, velocity=127, patch={
-            "attack": 0.001, "decay": 0.001, "sustain": 0.5, "release": 10.0
-        })
+        v = SineVoice(
+            note=60,
+            velocity=127,
+            patch={"attack": 0.001, "decay": 0.001, "sustain": 0.5, "release": 10.0},
+        )
         # Render enough to clear attack+decay
         v.render(sr // 10)
         buf = v.render(256)
@@ -154,30 +156,31 @@ class TestSubtractiveVoice:
     def test_waveforms_differ(self):
         """Different waveform settings should produce different audio."""
         common = {"cutoff": 20000.0, "env_amt": 0.0}
-        saw  = SubtractiveVoice(note=60, velocity=100, patch={"wave": "saw",    **common})
-        sq   = SubtractiveVoice(note=60, velocity=100, patch={"wave": "square", **common})
-        tri  = SubtractiveVoice(note=60, velocity=100, patch={"wave": "tri",    **common})
-        sine = SubtractiveVoice(note=60, velocity=100, patch={"wave": "sine",   **common})
+        saw = SubtractiveVoice(note=60, velocity=100, patch={"wave": "saw", **common})
+        sq = SubtractiveVoice(note=60, velocity=100, patch={"wave": "square", **common})
+        tri = SubtractiveVoice(note=60, velocity=100, patch={"wave": "tri", **common})
+        sine = SubtractiveVoice(note=60, velocity=100, patch={"wave": "sine", **common})
         frames = 1024
         buffers = [v.render(frames)[:, 0] for v in (saw, sq, tri, sine)]
         # Each pair should differ
         for i in range(len(buffers)):
             for j in range(i + 1, len(buffers)):
-                assert not np.allclose(buffers[i], buffers[j]), \
+                assert not np.allclose(buffers[i], buffers[j]), (
                     f"Waveforms at index {i} and {j} are identical"
+                )
 
     def test_low_cutoff_reduces_amplitude(self):
         """Very low cutoff should attenuate output compared to full-open."""
-        open_v  = SubtractiveVoice(note=60, velocity=127, patch={"cutoff": 20000.0, "env_amt": 0.0})
-        closed_v = SubtractiveVoice(note=60, velocity=127, patch={"cutoff": 80.0,   "env_amt": 0.0})
+        open_v = SubtractiveVoice(note=60, velocity=127, patch={"cutoff": 20000.0, "env_amt": 0.0})
+        closed_v = SubtractiveVoice(note=60, velocity=127, patch={"cutoff": 80.0, "env_amt": 0.0})
         frames = 2048
-        open_rms  = np.sqrt(np.mean(open_v.render(frames) ** 2))
+        open_rms = np.sqrt(np.mean(open_v.render(frames) ** 2))
         closed_rms = np.sqrt(np.mean(closed_v.render(frames) ** 2))
         assert open_rms > closed_rms
 
     def test_detune_shifts_frequency(self):
         """Detune param should produce a different waveform than zero detune."""
-        v0 = SubtractiveVoice(note=60, velocity=100, patch={"detune": 0.0,  "cutoff": 20000.0})
+        v0 = SubtractiveVoice(note=60, velocity=100, patch={"detune": 0.0, "cutoff": 20000.0})
         v1 = SubtractiveVoice(note=60, velocity=100, patch={"detune": 50.0, "cutoff": 20000.0})
         frames = 512
         assert not np.allclose(v0.render(frames), v1.render(frames))
@@ -246,6 +249,7 @@ class TestAudioEngine:
     def test_voice_stealing(self):
         """When pool is full, oldest voice is stolen rather than note dropped."""
         from audio.engine import MAX_VOICES
+
         engine = self._engine()
         engine.register("test", SineVoice)
         for note in range(MAX_VOICES + 5):
@@ -272,6 +276,7 @@ class TestSynthDispatcher:
 
     def _make_chat(self):
         from core.interface import CommandInterface
+
         # autouse _mock_midi_port fixture in conftest already patches mido.open_output
         return CommandInterface()
 
@@ -331,6 +336,7 @@ class TestSynthDispatcher:
     def test_preset_save_load(self, tmp_path, monkeypatch):
         """Save a preset, modify patch, load preset, verify restored."""
         import core.synth_dispatch as sd
+
         monkeypatch.setattr(sd, "PRESETS_DIR", tmp_path)
 
         ci = self._make_chat()
@@ -355,6 +361,7 @@ class TestSynthDispatcher:
 
     def test_preset_load_missing(self, tmp_path, monkeypatch):
         import core.synth_dispatch as sd
+
         monkeypatch.setattr(sd, "PRESETS_DIR", tmp_path)
 
         ci = self._make_chat()
@@ -380,6 +387,7 @@ class TestViewCommand:
 
     def _make_chat(self):
         from core.interface import CommandInterface
+
         return CommandInterface()
 
     def _setup_track(self, ci, track_name: str = "bass", instrument: str = "sine"):
@@ -476,6 +484,7 @@ class TestSamplerVoice:
 
     def _make_voice(self, filepath: str, note: int = 60, **patch_overrides):
         from audio.synths.sampler import SamplerVoice
+
         SamplerVoice.clear_cache()
         patch = {"file": filepath, **patch_overrides}
         return SamplerVoice(note=note, velocity=100, patch=patch)
@@ -483,6 +492,7 @@ class TestSamplerVoice:
     def _write_wav(self, path, sr: int = 48000, duration: float = 0.5):
         """Write a simple sine wave WAV for testing."""
         import soundfile as sf
+
         t = np.linspace(0, duration, int(sr * duration), endpoint=False)
         data = np.sin(2 * np.pi * 440.0 * t).astype(np.float32)
         sf.write(str(path), data, sr)
@@ -503,6 +513,7 @@ class TestSamplerVoice:
 
     def test_missing_file_renders_silence(self):
         from audio.synths.sampler import SamplerVoice
+
         SamplerVoice.clear_cache()
         v = SamplerVoice(note=60, velocity=100, patch={"file": "/no/such/file.wav"})
         buf = v.render(256)
@@ -511,6 +522,7 @@ class TestSamplerVoice:
 
     def test_empty_file_param_renders_silence(self):
         from audio.synths.sampler import SamplerVoice
+
         SamplerVoice.clear_cache()
         v = SamplerVoice(note=60, velocity=100)
         buf = v.render(256)
@@ -519,6 +531,7 @@ class TestSamplerVoice:
     def test_cache_reuse(self, tmp_path):
         """Second voice with same file should hit the cache."""
         from audio.synths.sampler import SamplerVoice
+
         f = self._write_wav(tmp_path / "test.wav")
         SamplerVoice.clear_cache()
         v1 = SamplerVoice(note=60, velocity=100, patch={"file": str(f)})
@@ -547,16 +560,18 @@ class TestSamplerVoice:
     def test_pitch_shift_up(self, tmp_path):
         """Higher note → faster playhead increment → shorter effective duration."""
         from audio.synths.sampler import SamplerVoice
+
         f = self._write_wav(tmp_path / "test.wav", duration=0.5)
         SamplerVoice.clear_cache()
-        v_c4  = SamplerVoice(note=60, velocity=100, patch={"file": str(f)})
+        v_c4 = SamplerVoice(note=60, velocity=100, patch={"file": str(f)})
         SamplerVoice.clear_cache()
-        v_c5  = SamplerVoice(note=72, velocity=100, patch={"file": str(f)})
+        v_c5 = SamplerVoice(note=72, velocity=100, patch={"file": str(f)})
         # C5 should have a larger phase increment than C4
         assert v_c5._inc > v_c4._inc
 
     def test_prime_warms_cache(self, tmp_path):
         from audio.synths.sampler import SamplerVoice
+
         f = self._write_wav(tmp_path / "test.wav")
         SamplerVoice.clear_cache()
         SamplerVoice.prime(str(f))
@@ -568,11 +583,11 @@ class TestSamplerVoice:
         v = self._make_voice(str(f), attack=0.0, release=0.1)
         # Render a block without release
         buf_before = v.render(256)
-        rms_before = np.sqrt(np.mean(buf_before ** 2))
+        rms_before = np.sqrt(np.mean(buf_before**2))
         v.release()
         # Render several blocks into the release phase
         for _ in range(20):
             v.render(256)
         buf_after = v.render(256)
-        rms_after = np.sqrt(np.mean(buf_after ** 2))
+        rms_after = np.sqrt(np.mean(buf_after**2))
         assert rms_after < rms_before

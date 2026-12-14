@@ -22,12 +22,12 @@ TABLE_SIZE = 2048
 
 # Named texture presets for the `texture` semantic param.
 TEXTURE_PRESETS: dict[str, dict[str, float]] = {
-    "digital":  {"position": 0.85, "sweep": 0.15, "sweep_time": 0.5},
-    "analog":   {"position": 0.35, "sweep": 0.1, "sweep_time": 1.0},
-    "vocal":    {"position": 0.6, "sweep": 0.3, "sweep_time": 1.5},
-    "glassy":   {"position": 0.75, "sweep": 0.4, "sweep_time": 2.0},
-    "warm":     {"position": 0.15, "sweep": 0.05, "sweep_time": 0.8},
-    "harsh":    {"position": 0.5, "sweep": 0.5, "sweep_time": 0.3},
+    "digital": {"position": 0.85, "sweep": 0.15, "sweep_time": 0.5},
+    "analog": {"position": 0.35, "sweep": 0.1, "sweep_time": 1.0},
+    "vocal": {"position": 0.6, "sweep": 0.3, "sweep_time": 1.5},
+    "glassy": {"position": 0.75, "sweep": 0.4, "sweep_time": 2.0},
+    "warm": {"position": 0.15, "sweep": 0.05, "sweep_time": 0.8},
+    "harsh": {"position": 0.5, "sweep": 0.5, "sweep_time": 0.3},
 }
 
 
@@ -89,27 +89,57 @@ class WavetableVoice(Voice):
 
     PARAMS = {
         "position": Param(
-            default=0.0, min=0.0, max=1.0, label="Table Position",
+            default=0.0,
+            min=0.0,
+            max=1.0,
+            label="Table Position",
         ),
         "sweep": Param(
-            default=0.0, min=-1.0, max=1.0, label="Position Sweep",
+            default=0.0,
+            min=-1.0,
+            max=1.0,
+            label="Position Sweep",
         ),
         "sweep_time": Param(
-            default=1.0, min=0.01, max=10.0, scale="log", unit="s", label="Sweep Time",
+            default=1.0,
+            min=0.01,
+            max=10.0,
+            scale="log",
+            unit="s",
+            label="Sweep Time",
         ),
         "detune": Param(
-            default=0.0, min=0.0, max=50.0, unit="cents", label="Detune",
+            default=0.0,
+            min=0.0,
+            max=50.0,
+            unit="cents",
+            label="Detune",
         ),
         # Amp envelope
         "attack": Param(
-            default=0.01, min=0.001, max=10.0, scale="log", unit="s", label="Attack",
+            default=0.01,
+            min=0.001,
+            max=10.0,
+            scale="log",
+            unit="s",
+            label="Attack",
         ),
         "decay": Param(
-            default=0.3, min=0.001, max=10.0, scale="log", unit="s", label="Decay",
+            default=0.3,
+            min=0.001,
+            max=10.0,
+            scale="log",
+            unit="s",
+            label="Decay",
         ),
         "sustain": Param(default=0.7, min=0.0, max=1.0, label="Sustain"),
         "release": Param(
-            default=0.3, min=0.001, max=10.0, scale="log", unit="s", label="Release",
+            default=0.3,
+            min=0.001,
+            max=10.0,
+            scale="log",
+            unit="s",
+            label="Release",
         ),
         "volume": Param(default=0.7, min=0.0, max=1.0, label="Volume"),
     }
@@ -120,11 +150,13 @@ class WavetableVoice(Voice):
             "help": "Timbral character preset",
         },
         "movement": {
-            "min": 0.0, "max": 1.0,
+            "min": 0.0,
+            "max": 1.0,
             "help": "Sweep depth (0=static, 1=full sweep)",
         },
         "warmth": {
-            "min": 0.0, "max": 1.0,
+            "min": 0.0,
+            "max": 1.0,
             "help": "Timbral warmth (0=bright/digital, 1=warm/sine)",
         },
     }
@@ -135,9 +167,7 @@ class WavetableVoice(Voice):
         if name == "texture":
             val = raw_val.lower()
             if val not in TEXTURE_PRESETS:
-                raise ValueError(
-                    f"must be one of: {', '.join(TEXTURE_PRESETS.keys())}"
-                )
+                raise ValueError(f"must be one of: {', '.join(TEXTURE_PRESETS.keys())}")
             preset = TEXTURE_PRESETS[val]
             changed = []
             for k, v in preset.items():

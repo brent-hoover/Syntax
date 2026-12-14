@@ -21,8 +21,9 @@ class TestWavetableVoice:
         assert np.max(np.abs(buf)) > 0.01
 
     def test_release_deactivates(self):
-        voice = WavetableVoice(60, 100, {"attack": 0.001, "decay": 0.01,
-                                          "sustain": 0.5, "release": 0.01})
+        voice = WavetableVoice(
+            60, 100, {"attack": 0.001, "decay": 0.01, "sustain": 0.5, "release": 0.01}
+        )
         voice.render(256)
         voice.release()
         for _ in range(100):
@@ -31,8 +32,8 @@ class TestWavetableVoice:
 
     def test_position_changes_timbre(self):
         """Different table positions should produce different waveforms."""
-        v1 = WavetableVoice(60, 100, {"position": 0.0})   # sine
-        v2 = WavetableVoice(60, 100, {"position": 0.5})   # mid-table
+        v1 = WavetableVoice(60, 100, {"position": 0.0})  # sine
+        v2 = WavetableVoice(60, 100, {"position": 0.5})  # mid-table
         buf1 = v1.render(1024)
         buf2 = v2.render(1024)
         assert not np.allclose(buf1, buf2, atol=0.01)
@@ -40,8 +41,7 @@ class TestWavetableVoice:
     def test_sweep_changes_over_time(self):
         """With sweep, the timbre should evolve."""
         static = WavetableVoice(60, 100, {"position": 0.0, "sweep": 0.0})
-        moving = WavetableVoice(60, 100, {"position": 0.0, "sweep": 0.8,
-                                           "sweep_time": 0.5})
+        moving = WavetableVoice(60, 100, {"position": 0.0, "sweep": 0.8, "sweep_time": 0.5})
         # Render early
         buf_s1 = static.render(512)
         buf_m1 = moving.render(512)
@@ -83,8 +83,9 @@ class TestWavetableVoice:
 
     def test_position_zero_is_sine(self):
         """Position 0 should be a pure sine wave."""
-        voice = WavetableVoice(60, 100, {"position": 0.0, "attack": 0.001,
-                                          "decay": 10.0, "sustain": 1.0})
+        voice = WavetableVoice(
+            60, 100, {"position": 0.0, "attack": 0.001, "decay": 10.0, "sustain": 1.0}
+        )
         # Skip attack transient
         voice.render(256)
         buf = voice.render(2048)
@@ -100,6 +101,7 @@ class TestWavetableVoice:
 class TestWavetableRegistration:
     def test_wave_is_registered(self):
         from audio.registry import get_voice
+
         assert get_voice("wave") is WavetableVoice
 
 

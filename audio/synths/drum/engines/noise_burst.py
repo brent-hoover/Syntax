@@ -25,12 +25,13 @@ class NoiseBurstEngine(DrumEngine):
         self._burst_len = max(1, int(0.008 * sr))  # 8ms per burst
 
         # Pre-generate burst pattern
-        total_burst_region = (self._num_bursts * self._burst_len
-                              + (self._num_bursts - 1) * self._burst_gap_samples)
+        total_burst_region = (
+            self._num_bursts * self._burst_len + (self._num_bursts - 1) * self._burst_gap_samples
+        )
         self._burst_mask = np.zeros(total_burst_region, dtype=np.float32)
         pos = 0
         for _b in range(self._num_bursts):
-            self._burst_mask[pos:pos + self._burst_len] = 1.0
+            self._burst_mask[pos : pos + self._burst_len] = 1.0
             pos += self._burst_len + self._burst_gap_samples
 
         # High-pass filter (one-pole)
@@ -52,7 +53,7 @@ class NoiseBurstEngine(DrumEngine):
             if idx >= self._decay_samples:
                 out[i] = 0.0
                 self._done = True
-                out[i + 1:] = 0.0
+                out[i + 1 :] = 0.0
                 break
 
             t = idx / self._decay_samples

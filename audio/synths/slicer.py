@@ -17,7 +17,11 @@ logger = logging.getLogger(__name__)
 
 
 CHOP_VALUES: dict[str, int] = {
-    "4": 4, "8": 8, "16": 16, "32": 32, "64": 64,
+    "4": 4,
+    "8": 8,
+    "16": 16,
+    "32": 32,
+    "64": 64,
 }
 
 
@@ -31,21 +35,34 @@ class SlicerVoice(Voice):
         "slices": Param(default=16.0, min=2.0, max=128.0, label="Slices"),
         "root_note": Param(default=36.0, min=0.0, max=127.0, label="Root Note"),
         "pitch": Param(
-            default=0.0, min=-24.0, max=24.0, unit="semi", label="Pitch",
+            default=0.0,
+            min=-24.0,
+            max=24.0,
+            unit="semi",
+            label="Pitch",
         ),
         "reverse": Param(default="off", choices=["off", "on"], label="Reverse"),
         "attack": Param(
-            default=0.002, min=0.0, max=0.1, unit="s", label="Attack",
+            default=0.002,
+            min=0.0,
+            max=0.1,
+            unit="s",
+            label="Attack",
         ),
         "release": Param(
-            default=0.01, min=0.0, max=1.0, unit="s", label="Release",
+            default=0.01,
+            min=0.0,
+            max=1.0,
+            unit="s",
+            label="Release",
         ),
         "volume": Param(default=0.8, min=0.0, max=1.0, label="Volume"),
     }
 
     SEMANTIC_PARAMS: dict[str, dict] = {
         "speed": {
-            "min": 0.0, "max": 1.0,
+            "min": 0.0,
+            "max": 1.0,
             "help": "Playback speed (0.5=normal, 0=slow, 1=fast)",
         },
         "chop": {
@@ -69,9 +86,7 @@ class SlicerVoice(Voice):
         if name == "chop":
             val = raw_val.strip()
             if val not in CHOP_VALUES:
-                raise ValueError(
-                    f"must be one of: {', '.join(CHOP_VALUES.keys())}"
-                )
+                raise ValueError(f"must be one of: {', '.join(CHOP_VALUES.keys())}")
             patch["slices"] = float(CHOP_VALUES[val])
             return f"{val} slices", ["slices"]
 
@@ -87,6 +102,7 @@ class SlicerVoice(Voice):
             return cls._cache[filepath]
         try:
             import soundfile as sf
+
             data, file_sr = sf.read(filepath, dtype="float32", always_2d=False)
         except Exception as exc:
             logger.warning("SlicerVoice: could not load '%s': %s", filepath, exc)
@@ -103,8 +119,7 @@ class SlicerVoice(Voice):
             data = np.interp(old_idx, np.arange(len(data)), data).astype(np.float32)
 
         cls._cache[filepath] = data
-        logger.debug("SlicerVoice: loaded '%s' (%d frames at %dHz)",
-                     filepath, len(data), engine_sr)
+        logger.debug("SlicerVoice: loaded '%s' (%d frames at %dHz)", filepath, len(data), engine_sr)
         return data
 
     @classmethod
