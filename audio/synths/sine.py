@@ -14,29 +14,28 @@ class SineVoice(Voice):
     SYNTH_NAME = "sine"
 
     PARAMS = {
-        "attack":  Param(default=0.01, min=0.001, max=10.0, scale="log", unit="s", label="Attack"),
-        "decay":   Param(default=0.05, min=0.001, max=10.0, scale="log", unit="s", label="Decay"),
-        "sustain": Param(default=0.8,  min=0.0,   max=1.0,  scale="lin",           label="Sustain"),
+        "attack": Param(default=0.01, min=0.001, max=10.0, scale="log", unit="s", label="Attack"),
+        "decay": Param(default=0.05, min=0.001, max=10.0, scale="log", unit="s", label="Decay"),
+        "sustain": Param(default=0.8, min=0.0, max=1.0, scale="lin", label="Sustain"),
         "release": Param(default=0.15, min=0.001, max=10.0, scale="log", unit="s", label="Release"),
-        "volume":  Param(default=1.0,  min=0.0,   max=1.0,  scale="lin",           label="Volume"),
+        "volume": Param(default=1.0, min=0.0, max=1.0, scale="lin", label="Volume"),
     }
 
-    def __init__(self, note: int, velocity: int,
-                 patch: dict | None = None) -> None:
+    def __init__(self, note: int, velocity: int, patch: dict | None = None) -> None:
         super().__init__(note, velocity, patch)
         self._freq = self.midi_to_hz(note)
         self._phase = 0.0
         self._phase_inc = 2.0 * np.pi * self._freq / self.SAMPLE_RATE
 
         sr = self.SAMPLE_RATE
-        self._attack_samples  = max(1, int(float(self.p("attack"))  * sr))
-        self._decay_samples   = max(1, int(float(self.p("decay"))   * sr))
+        self._attack_samples = max(1, int(float(self.p("attack")) * sr))
+        self._decay_samples = max(1, int(float(self.p("decay")) * sr))
         self._release_samples = max(1, int(float(self.p("release")) * sr))
 
-        self._env_level     = 0.0
-        self._env_stage     = "attack"
+        self._env_level = 0.0
+        self._env_stage = "attack"
         self._release_level = 0.0
-        self._sample_count  = 0
+        self._sample_count = 0
 
     def _next_envelope(self) -> float:
         """Advance envelope by one sample, return current level."""

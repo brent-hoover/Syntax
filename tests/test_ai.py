@@ -12,12 +12,12 @@ from ai import (
     build_tool_definitions,
     handle_ai_request,
 )
-from sequencer import ChatInterface
+from core.interface import CommandInterface
 
 
 @pytest.fixture()
 def chat():
-    return ChatInterface()
+    return CommandInterface()
 
 
 class TestToolDefinitions:

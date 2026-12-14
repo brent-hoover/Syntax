@@ -134,9 +134,7 @@ class Arrangement:
         return {
             "measure_steps": self.measure_steps,
             "clips": {
-                str(measure): {
-                    track: clip.to_dict() for track, clip in tracks.items()
-                }
+                str(measure): {track: clip.to_dict() for track, clip in tracks.items()}
                 for measure, tracks in self.clips.items()
             },
             "loop_start": self.loop_start,
@@ -149,9 +147,7 @@ class Arrangement:
         clips: dict[int, dict[str, Clip]] = {}
         for measure_str, tracks in d.get("clips", {}).items():
             measure = int(measure_str)
-            clips[measure] = {
-                track: Clip.from_dict(clip_d) for track, clip_d in tracks.items()
-            }
+            clips[measure] = {track: Clip.from_dict(clip_d) for track, clip_d in tracks.items()}
         return cls(
             measure_steps=d.get("measure_steps", 16),
             clips=clips,

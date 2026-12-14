@@ -3,6 +3,7 @@
 ## Automated tests
 
 ```bash
+uv run playwright install chromium   # one-time, needed by test_ui.py
 uv run pytest tests/ -v              # all tests
 uv run pytest tests/test_sequencer.py -v  # fast unit tests only
 uv run pytest tests/test_ui.py -v         # Playwright UI tests (starts server)

@@ -26,10 +26,10 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-addopts = "--cov=sequencer --cov=server --cov=ai --cov-report=term-missing"
+addopts = "--cov --cov-report=term-missing"
 
 [tool.coverage.run]
-source = ["sequencer", "server", "ai"]
+source = ["core", "audio", "server", "ai"]
 
 [tool.coverage.report]
 show_missing = true

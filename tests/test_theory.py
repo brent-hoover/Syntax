@@ -1,6 +1,10 @@
 """Tests for core.theory — pytheory bridge functions."""
 
+import pytest
+from pytheory import Tone
+
 from core.theory import (
+    _tone_midi,
     available_scales,
     chord_notes,
     degree_to_midi,
@@ -126,3 +130,12 @@ class TestProgressionChords:
         chords_4 = progression_chords("I", "Cmaj", octave=4)
         # Octave 3 root should be 12 semitones below octave 4
         assert chords_3[0][0] == chords_4[0][0] - 12
+
+
+class TestToneMidi:
+    def test_tone_with_octave(self):
+        assert _tone_midi(Tone.from_string("C4")) == 60
+
+    def test_tone_without_octave_raises(self):
+        with pytest.raises(ValueError, match="has no octave"):
+            _tone_midi(Tone.from_string("C"))

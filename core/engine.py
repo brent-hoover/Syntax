@@ -41,16 +41,18 @@ class Sequencer:
         # main thread (_all_notes_off via stop()).
         self._notes_lock = threading.Lock()
 
+        # mido installs open_output/get_output_names at import time via set_backend(),
+        # so ty cannot see them.
         try:
-            self.port = mido.open_output(port_name, virtual=True)
+            self.port = mido.open_output(port_name, virtual=True)  # ty: ignore[missing-attribute]
             logger.info("Opened virtual MIDI port: %s", port_name)
             print(f"✓ Virtual MIDI port '{port_name}' created.")
             print(f"  → In your Synth software : set MIDI input to '{port_name}'")
         except Exception:
-            available = mido.get_output_names()
+            available = mido.get_output_names()  # ty: ignore[missing-attribute]
             match = [p for p in available if port_name.lower() in p.lower()]
             if match:
-                self.port = mido.open_output(match[0])
+                self.port = mido.open_output(match[0])  # ty: ignore[missing-attribute]
                 logger.info("Connected to existing MIDI port: %s", match[0])
                 print(f"✓ Connected to existing port '{match[0]}'")
             else:
@@ -88,10 +90,9 @@ class Sequencer:
         if track and track.muted:
             return
         send_midi = track.sends_midi if track else True
-        send_audio = (
-            (track.sends_audio and self.audio is not None and track.instrument is not None)
-            if track
-            else False
+        audio = self.audio
+        audio_track = (
+            track if track and track.sends_audio and track.instrument is not None else None
         )
 
         fired = []
@@ -107,10 +108,10 @@ class Sequencer:
                 with self._notes_lock:
                     self.active_notes.append((note, pat.channel, off_time))
 
-            if send_audio:
-                self.audio.note_on(note, vel, track.name, patch=dict(track.patch))
+            if audio is not None and audio_track is not None:
+                audio.note_on(note, vel, audio_track.name, patch=dict(audio_track.patch))
                 with self._notes_lock:
-                    self.audio_active_notes.append((note, track.name, off_time))
+                    self.audio_active_notes.append((note, audio_track.name, off_time))
 
             note_name = midi_to_note_name(note, self.octave_offset)
             fired.append(

@@ -1,7 +1,9 @@
 """Command registry, Macro, and CommandInterface."""
 
+import copy
 import json
 import logging
+import random
 import re
 import threading
 from dataclasses import dataclass, field
@@ -9,6 +11,9 @@ from pathlib import Path
 
 import mido
 
+from audio.registry import VOICE_REGISTRY, get_voice
+from audio.synths.drum import _NOTE_TO_NAME, DEFAULT_808_KIT
+from core.arrangement import Clip
 from core.constants import (
     _GM_DRUM_DEFAULTS,
     CATEGORY_ORDER,
@@ -25,6 +30,16 @@ from core.helpers import (
     parse_note_list,
 )
 from core.pattern import Pattern
+from core.synth_dispatch import SynthDispatcher
+from core.theory import (
+    available_scales,
+    chord_notes,
+    degree_to_midi,
+    identify_notes,
+    progression_chords,
+    scale_notes,
+    snap_to_scale,
+)
 from core.tracks import VALID_OUTPUTS, Track
 
 logger = logging.getLogger(__name__)
@@ -182,7 +197,6 @@ class CommandInterface:
         # and the AI endpoint. RLock allows the same thread to reacquire it
         # (needed for _run_macro → handle() recursive calls).
         self._lock = threading.RLock()
-        from core.synth_dispatch import SynthDispatcher
 
         self._synth_dispatcher = SynthDispatcher(self.seq)
 
@@ -264,8 +278,6 @@ class CommandInterface:
     def _parse_notes(self, text: str) -> list[int]:
         notes = parse_note_list(text, self.seq.octave_offset)
         if self.seq.snap_enabled and self.seq.key_root and self.seq.key_scale:
-            from core.theory import snap_to_scale
-
             notes = [snap_to_scale(n, self.seq.key_root, self.seq.key_scale) for n in notes]
         return notes
 
@@ -545,14 +557,16 @@ class CommandInterface:
             self._emit(f"  Pattern '{pat_name}' not found")
             return
         pat = self.seq.patterns[pat_name]
-        is_pct = val_str.endswith("%")
-        factor = 1.0 + float(val_str[:-1]) / 100.0 if is_pct else None
-        delta = None if is_pct else int(val_str)
+        if val_str.endswith("%"):
+            factor = 1.0 + float(val_str[:-1]) / 100.0
+            delta = 0
+        else:
+            factor = 1.0
+            delta = int(val_str)
         count = 0
         for step in pat.data:
             pat.data[step] = [
-                (n, max(1, min(127, round(v * factor) if is_pct else v + delta)), g)
-                for n, v, g in pat.data[step]
+                (n, max(1, min(127, round(v * factor) + delta)), g) for n, v, g in pat.data[step]
             ]
             count += len(pat.data[step])
         self._emit(f"  ✓ Adjusted {count} hit(s) in '{pat_name}' by {val_str}")
@@ -734,7 +748,6 @@ class CommandInterface:
             if not self.seq.key_root or not self.seq.key_scale:
                 self._emit("  Set a key first: key <root> <scale>")
                 return
-            from core.theory import scale_notes
 
             notes = scale_notes(self.seq.key_root, self.seq.key_scale)
         else:
@@ -754,8 +767,6 @@ class CommandInterface:
         hint_args=["<pattern>", "<notes|scale>", "<up|down|updown|random>"],
     )
     def cmd_arp(self, args: str) -> None:
-        import random as rnd
-
         parts = args.split(None, 2)
         if len(parts) < 3:
             self._emit("Usage: arp <pattern> <notes|scale> <up|down|updown|random>")
@@ -769,7 +780,6 @@ class CommandInterface:
             if not self.seq.key_root or not self.seq.key_scale:
                 self._emit("  Set a key first: key <root> <scale>")
                 return
-            from core.theory import scale_notes
 
             notes = scale_notes(self.seq.key_root, self.seq.key_scale)
         else:
@@ -782,7 +792,7 @@ class CommandInterface:
             seq = notes + list(reversed(notes[1:-1])) if len(notes) > 2 else notes
         elif style == "random":
             seq = notes[:]
-            rnd.shuffle(seq)
+            random.shuffle(seq)
         else:
             self._emit(f"  Unknown style '{style}'. Use: up, down, updown, random")
             return
@@ -799,8 +809,6 @@ class CommandInterface:
         hint_args=["<pattern>", "[steps]", "<chord_symbol>"],
     )
     def cmd_chord(self, args: str) -> None:
-        from core.theory import chord_notes
-
         parts = args.split()
         if len(parts) < 2:
             self._emit("Usage: chord <pattern> [steps] <chord_symbol>")
@@ -847,7 +855,6 @@ class CommandInterface:
             self._emit("Usage: key <root> <scale> | key off")
             return
         root, scale_name = parts[0], parts[1].lower()
-        from core.theory import available_scales
 
         if scale_name not in available_scales():
             self._emit(f"  Unknown scale '{scale_name}'. Try: major, minor, dorian, ...")
@@ -864,8 +871,6 @@ class CommandInterface:
         hint_args=["<pattern>", "<steps>", "<degrees>"],
     )
     def cmd_degree(self, args: str) -> None:
-        from core.theory import degree_to_midi
-
         parts = args.split()
         if len(parts) < 3:
             self._emit("Usage: degree <pattern> <steps> <degrees>")
@@ -919,8 +924,6 @@ class CommandInterface:
         hint_args=["<pattern>"],
     )
     def cmd_identify(self, args: str) -> None:
-        from core.theory import identify_notes
-
         pat_name = args.strip()
         if not pat_name:
             self._emit("Usage: identify <pattern>")
@@ -950,8 +953,6 @@ class CommandInterface:
         hint_args=["<pattern>", "<I-IV-V-I>", "<Cmaj|Cmin>"],
     )
     def cmd_progression(self, args: str) -> None:
-        from core.theory import progression_chords
-
         parts = args.split()
         if len(parts) < 3:
             self._emit("Usage: progression <pattern> <I-IV-V-I> <Cmaj|Cmin>")
@@ -1110,7 +1111,8 @@ class CommandInterface:
     @command("ports", "midi", "list available MIDI ports")
     def cmd_ports(self, args: str) -> None:
         self._emit("  Output ports:")
-        for p in mido.get_output_names():
+        # mido installs get_output_names at import time via set_backend(), invisible to ty.
+        for p in mido.get_output_names():  # ty: ignore[missing-attribute]
             self._emit(f"    {p}")
 
     @command(
@@ -1142,8 +1144,6 @@ class CommandInterface:
                 if not t.sends_audio or not t.instrument:
                     continue
                 if t.instrument == "drum" and isinstance(t.patch, dict):
-                    from audio.synths.drum import _NOTE_TO_NAME
-
                     if _NOTE_TO_NAME.get(note) in t.patch:
                         track = t
                         break
@@ -1286,8 +1286,6 @@ class CommandInterface:
         hint_args=["<track>", "<voice>"],
     )
     def cmd_instrument(self, args: str) -> None:
-        from audio.registry import VOICE_REGISTRY, get_voice
-
         parts = args.split()
         if len(parts) < 2:
             self._emit(
@@ -1311,10 +1309,6 @@ class CommandInterface:
         if voice_name == "drum":
             existing_patch = self.seq.tracks[track_name].patch
             if not existing_patch or not any(isinstance(v, dict) for v in existing_patch.values()):
-                import copy
-
-                from audio.synths.drum import DEFAULT_808_KIT
-
                 self.seq.tracks[track_name].patch = copy.deepcopy(DEFAULT_808_KIT)
         if self.seq.audio is not None:
             self.seq.audio.register(track_name, voice_cls)
@@ -1322,8 +1316,6 @@ class CommandInterface:
 
     @command("instruments", "patterns", "list available voice types")
     def cmd_instruments(self, args: str) -> None:
-        from audio.registry import VOICE_REGISTRY
-
         if not VOICE_REGISTRY:
             self._emit("  No voice types registered")
             return
@@ -2016,7 +2008,7 @@ class CommandInterface:
         self._emit(f"  \u2713 Forked '{source}' \u2192 '{target}'")
 
     @command("quit", "other", "shutdown")
-    def cmd_quit(self, args: str) -> None:
+    def cmd_quit(self, args: str) -> bool:
         self.seq.close()
         self._emit("Bye!")
         return False
@@ -2102,7 +2094,6 @@ class CommandInterface:
 
         Returns True if the command was consumed, False to fall through.
         """
-        from core.arrangement import Clip
 
         if cmd == "put":
             parts = args.split()

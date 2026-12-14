@@ -46,7 +46,7 @@ class ToneNoiseEngine(DrumEngine):
             if idx >= self._decay_samples:
                 out[i] = 0.0
                 self._done = True
-                out[i + 1:] = 0.0
+                out[i + 1 :] = 0.0
                 break
 
             t = idx / self._decay_samples

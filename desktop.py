@@ -8,7 +8,7 @@ import time
 import uvicorn
 import webview
 
-from sequencer import configure_logging
+from core.helpers import configure_logging
 
 logger = logging.getLogger(__name__)
 
@@ -22,8 +22,7 @@ def start_server():
     uvicorn.run("server:app", host="127.0.0.1", port=8000, log_level="warning")
 
 
-def _wait_for_server(host: str = "127.0.0.1", port: int = 8000,
-                     timeout: float = 10.0) -> None:
+def _wait_for_server(host: str = "127.0.0.1", port: int = 8000, timeout: float = 10.0) -> None:
     """Block until the server TCP port is accepting connections, or raise."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

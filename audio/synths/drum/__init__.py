@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
+from typing import Any
 
 import numpy as np
 
@@ -44,41 +45,62 @@ def _slot(engine: str, **kwargs: float | str) -> dict:
 
 DEFAULT_808_KIT: dict[str, dict] = {
     # PitchSweep sounds
-    "kick": _slot("pitch_sweep", pitch=-12.0, decay=0.4,
-                  sweep_range=105.0, sweep_time=0.08, click=0.5),
-    "tom3": _slot("pitch_sweep", pitch=-5.0, decay=0.25,
-                  sweep_range=40.0, sweep_time=0.05, click=0.2),
-    "tom2": _slot("pitch_sweep", pitch=0.0, decay=0.2,
-                  sweep_range=40.0, sweep_time=0.05, click=0.2),
-    "tom1": _slot("pitch_sweep", pitch=5.0, decay=0.18,
-                  sweep_range=40.0, sweep_time=0.05, click=0.2),
-    "loconga": _slot("pitch_sweep", pitch=-3.0, decay=0.2,
-                     sweep_range=20.0, sweep_time=0.03, click=0.1),
-    "midconga": _slot("pitch_sweep", pitch=2.0, decay=0.15,
-                      sweep_range=20.0, sweep_time=0.03, click=0.1),
-    "hiconga": _slot("pitch_sweep", pitch=7.0, decay=0.12,
-                     sweep_range=20.0, sweep_time=0.03, click=0.1),
+    "kick": _slot(
+        "pitch_sweep", pitch=-12.0, decay=0.4, sweep_range=105.0, sweep_time=0.08, click=0.5
+    ),
+    "tom3": _slot(
+        "pitch_sweep", pitch=-5.0, decay=0.25, sweep_range=40.0, sweep_time=0.05, click=0.2
+    ),
+    "tom2": _slot(
+        "pitch_sweep", pitch=0.0, decay=0.2, sweep_range=40.0, sweep_time=0.05, click=0.2
+    ),
+    "tom1": _slot(
+        "pitch_sweep", pitch=5.0, decay=0.18, sweep_range=40.0, sweep_time=0.05, click=0.2
+    ),
+    "loconga": _slot(
+        "pitch_sweep", pitch=-3.0, decay=0.2, sweep_range=20.0, sweep_time=0.03, click=0.1
+    ),
+    "midconga": _slot(
+        "pitch_sweep", pitch=2.0, decay=0.15, sweep_range=20.0, sweep_time=0.03, click=0.1
+    ),
+    "hiconga": _slot(
+        "pitch_sweep", pitch=7.0, decay=0.12, sweep_range=20.0, sweep_time=0.03, click=0.1
+    ),
     # ToneNoise
-    "snare": _slot("tone_noise", decay=0.2, noise_mix=0.6,
-                   tone_freq=180.0, noise_cutoff=5000.0),
+    "snare": _slot("tone_noise", decay=0.2, noise_mix=0.6, tone_freq=180.0, noise_cutoff=5000.0),
     # Metallic
-    "hihat": _slot("metallic", decay=0.08, num_oscs=6,
-                   freq_base=400.0, freq_spread=1.5,
-                   bp_freq=10000.0, bp_q=1.0),
-    "ohh": _slot("metallic", decay=0.5, num_oscs=6,
-                 freq_base=400.0, freq_spread=1.5,
-                 bp_freq=10000.0, bp_q=1.0),
-    "crash": _slot("metallic", decay=1.2, num_oscs=6,
-                   freq_base=300.0, freq_spread=1.8,
-                   bp_freq=8000.0, bp_q=0.8),
+    "hihat": _slot(
+        "metallic",
+        decay=0.08,
+        num_oscs=6,
+        freq_base=400.0,
+        freq_spread=1.5,
+        bp_freq=10000.0,
+        bp_q=1.0,
+    ),
+    "ohh": _slot(
+        "metallic",
+        decay=0.5,
+        num_oscs=6,
+        freq_base=400.0,
+        freq_spread=1.5,
+        bp_freq=10000.0,
+        bp_q=1.0,
+    ),
+    "crash": _slot(
+        "metallic",
+        decay=1.2,
+        num_oscs=6,
+        freq_base=300.0,
+        freq_spread=1.8,
+        bp_freq=8000.0,
+        bp_q=0.8,
+    ),
     # NoiseBurst
-    "clap": _slot("noise_burst", decay=0.15, bursts=3,
-                  burst_gap=0.02, hp_freq=1000.0),
-    "maracas": _slot("noise_burst", decay=0.03, bursts=1,
-                     burst_gap=0.0, hp_freq=5000.0),
+    "clap": _slot("noise_burst", decay=0.15, bursts=3, burst_gap=0.02, hp_freq=1000.0),
+    "maracas": _slot("noise_burst", decay=0.03, bursts=1, burst_gap=0.0, hp_freq=5000.0),
     # DualOsc
-    "cowbell": _slot("dual_osc", decay=0.3, freq1=560.0,
-                     freq2=845.0, mix=0.5),
+    "cowbell": _slot("dual_osc", decay=0.3, freq1=560.0, freq2=845.0, mix=0.5),
     # Ping
     "rimshot": _slot("ping", pitch=12.0, decay=0.05, click_mix=0.3),
     "claves": _slot("ping", pitch=17.0, decay=0.03, click_mix=0.0),
@@ -100,26 +122,22 @@ class DrumVoice(Voice):
         "volume": Param(default=1.0, min=0.0, max=1.0, label="Master Volume"),
     }
 
-    def __init__(self, note: int, velocity: int,
-                 patch: dict | None = None) -> None:
-        # Don't call super().__init__ normally — it tries to merge PARAMS
-        # with patch, but our patch is a nested kit dict, not flat params.
-        self.note = note
-        self.velocity = velocity
-        self.amplitude = velocity / 127.0
-        self.active = True
-        self._released = False
-        self._patch = patch or {}
+    def __init__(self, note: int, velocity: int, patch: dict | None = None) -> None:
+        # The patch is the whole kit: drum names map to slot dicts, and track-level
+        # params (PARAMS keys, "_master_volume") sit beside them. Any: mixed values.
+        self._kit: dict[str, Any] = patch or {}
+        track_params = {k: self._kit[k] for k in self.PARAMS if k in self._kit}
+        super().__init__(note, velocity, track_params)
 
         # Look up which drum sound this note maps to
         drum_name = _NOTE_TO_NAME.get(note)
-        if drum_name is None or drum_name not in self._patch:
+        if drum_name is None or drum_name not in self._kit:
             logger.debug("DrumVoice: no kit slot for MIDI note %d", note)
             self.active = False
             self._engine: DrumEngine | None = None
             return
 
-        slot = self._patch[drum_name]
+        slot = self._kit[drum_name]
         engine_name = slot.get("engine", "pitch_sweep")
         engine_cls = ENGINE_REGISTRY.get(engine_name)
         if engine_cls is None:
@@ -139,7 +157,7 @@ class DrumVoice(Voice):
         self._slot_pan = float(slot.get("pan", 0.0))
 
         # Master volume from track-level
-        self._master_volume = float(self._patch.get("_master_volume", 1.0))
+        self._master_volume = float(self._kit.get("_master_volume", 1.0))
 
         # Biquad LP filter state
         self._cutoff = float(slot.get("cutoff", 20000.0))
@@ -187,8 +205,7 @@ class DrumVoice(Voice):
 
         # Pre-compute filter coefficients if needed
         if not self._filter_bypass:
-            b0, b1, b2, a1, a2 = self._biquad_lp(
-                self._cutoff, self._resonance, sr)
+            b0, b1, b2, a1, a2 = self._biquad_lp(self._cutoff, self._resonance, sr)
 
         out_l = np.empty(frames, dtype=np.float32)
         out_r = np.empty(frames, dtype=np.float32)
@@ -199,8 +216,7 @@ class DrumVoice(Voice):
             # Biquad LP filter
             if not self._filter_bypass:
                 x0 = sample
-                y0 = (b0 * x0 + b1 * self._x1 + b2 * self._x2
-                       - a1 * self._y1 - a2 * self._y2)
+                y0 = b0 * x0 + b1 * self._x1 + b2 * self._x2 - a1 * self._y1 - a2 * self._y2
                 self._x2, self._x1 = self._x1, x0
                 self._y2, self._y1 = self._y1, y0
                 sample = y0

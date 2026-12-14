@@ -49,8 +49,9 @@ class SynthDispatcher:
         elif sub == "kit":
             output.extend(self._kit(track_name, args))
         else:
-            output.append(f"  Unknown @{track_name} subcommand '{sub}'."
-                          f" Use: set, params, reset, preset, kit")
+            output.append(
+                f"  Unknown @{track_name} subcommand '{sub}'. Use: set, params, reset, preset, kit"
+            )
         return output
 
     # ── Helpers ───────────────────────────────────────────────────────────
@@ -58,6 +59,7 @@ class SynthDispatcher:
     def _resolve(self, track_name: str) -> tuple[tuple | None, list[str]]:
         """Return (track, voice_class, params) or (None, errors)."""
         from audio.registry import get_voice
+
         track = self._seq.tracks.get(track_name)
         if track is None:
             return None, [f"  Track '{track_name}' not found"]
@@ -76,7 +78,7 @@ class SynthDispatcher:
         if len(args) < 2 or len(args) % 2 != 0:
             return [f"  Usage: @{track_name} set <param> <value> [<param> <value> ...]"]
         result, err = self._resolve(track_name)
-        if err:
+        if result is None:
             return err
         track, voice_cls, params = result
         # Check for semantic params (e.g. brightness, character)
@@ -89,8 +91,7 @@ class SynthDispatcher:
             # Try semantic param first
             if param_name in semantic:
                 try:
-                    desc, changed = voice_cls.apply_semantic(
-                        param_name, raw_val, track.patch)
+                    desc, changed = voice_cls.apply_semantic(param_name, raw_val, track.patch)
                     output.append(f"  ✓ {track_name}.{param_name} → {desc}")
                 except ValueError as e:
                     output.append(f"  Error setting '{param_name}': {e}")
@@ -98,8 +99,7 @@ class SynthDispatcher:
 
             param = params.get(param_name)
             if param is None:
-                output.append(f"  Unknown param '{param_name}'."
-                               f" Use @{track_name} params")
+                output.append(f"  Unknown param '{param_name}'. Use @{track_name} params")
                 continue
             try:
                 value = param.validate(raw_val)
@@ -108,8 +108,7 @@ class SynthDispatcher:
             except ValueError as e:
                 output.append(f"  Error setting '{param_name}': {e}")
         if output:
-            self._seq._notify({"type": "ui", "synth_patch": track_name,
-                                "patch": dict(track.patch)})
+            self._seq._notify({"type": "ui", "synth_patch": track_name, "patch": dict(track.patch)})
         return output
 
     # ── params ────────────────────────────────────────────────────────────
@@ -117,7 +116,7 @@ class SynthDispatcher:
     def _params(self, track_name: str) -> list[str]:
         """@<track> params  — list all params with current values."""
         result, err = self._resolve(track_name)
-        if err:
+        if result is None:
             return err
         track, voice_cls, params = result
         synth_name = track.instrument
@@ -149,7 +148,7 @@ class SynthDispatcher:
     def _reset(self, track_name: str) -> list[str]:
         """@<track> reset  — restore all params to defaults."""
         result, err = self._resolve(track_name)
-        if err:
+        if result is None:
             return err
         track, voice_cls, params = result
         track.patch = {k: p.default for k, p in params.items()}
@@ -166,7 +165,7 @@ class SynthDispatcher:
 
         # Resolve track to get synth name for preset directory
         result, err = self._resolve(track_name)
-        if err:
+        if result is None:
             return err
         track, voice_cls, params = result
         synth_name = track.instrument
@@ -198,8 +197,7 @@ class SynthDispatcher:
                     with contextlib.suppress(ValueError):
                         data[k] = params[k].validate(str(v))
             track.patch = data
-            self._seq._notify({"type": "ui", "synth_patch": track_name,
-                                "patch": dict(track.patch)})
+            self._seq._notify({"type": "ui", "synth_patch": track_name, "patch": dict(track.patch)})
             return [f"  ✓ Loaded preset '{preset_name}' into '{track_name}'"]
 
         return [f"  Unknown preset subcommand '{sub}'. Use: save, load, list"]
@@ -229,8 +227,10 @@ class SynthDispatcher:
 
         sound_name = args[0].lower()
         if sound_name not in kit or not isinstance(kit[sound_name], dict):
-            return [f"  Sound '{sound_name}' not found in kit. "
-                    f"Available: {', '.join(k for k, v in kit.items() if isinstance(v, dict))}"]
+            return [
+                f"  Sound '{sound_name}' not found in kit. "
+                f"Available: {', '.join(k for k, v in kit.items() if isinstance(v, dict))}"
+            ]
 
         slot = kit[sound_name]
 
@@ -256,8 +256,10 @@ class SynthDispatcher:
                 from audio.synths.drum.engines import ENGINE_REGISTRY
 
                 if raw_val not in ENGINE_REGISTRY:
-                    output.append(f"  Unknown engine '{raw_val}'. "
-                                  f"Available: {', '.join(sorted(ENGINE_REGISTRY.keys()))}")
+                    output.append(
+                        f"  Unknown engine '{raw_val}'. "
+                        f"Available: {', '.join(sorted(ENGINE_REGISTRY.keys()))}"
+                    )
                 else:
                     slot["engine"] = raw_val
                     output.append(f"  {track_name}.{sound_name}.engine = {raw_val}")
@@ -268,8 +270,7 @@ class SynthDispatcher:
             if param_name == "file":
                 slot["file"] = raw_val
                 slot["engine"] = "sample"
-                output.append(
-                    f"  {track_name}.{sound_name}.file = {raw_val} (engine -> sample)")
+                output.append(f"  {track_name}.{sound_name}.file = {raw_val} (engine -> sample)")
                 i += 2
                 continue
 
@@ -283,6 +284,5 @@ class SynthDispatcher:
                 output.append(f"  {track_name}.{sound_name}.{param_name} = {raw_val}")
             i += 2
 
-        self._seq._notify({"type": "ui", "synth_patch": track_name,
-                            "patch": dict(track.patch)})
+        self._seq._notify({"type": "ui", "synth_patch": track_name, "patch": dict(track.patch)})
         return output

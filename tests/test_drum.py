@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from typing import Any
 from unittest.mock import MagicMock
 from unittest.mock import patch as mock_patch
 
@@ -26,8 +27,13 @@ class TestDrumEngineBase:
         from audio.synths.drum.engines import ENGINE_REGISTRY
 
         expected = {
-            "pitch_sweep", "tone_noise", "metallic", "noise_burst",
-            "dual_osc", "ping", "sample",
+            "pitch_sweep",
+            "tone_noise",
+            "metallic",
+            "noise_burst",
+            "dual_osc",
+            "ping",
+            "sample",
         }
         assert set(ENGINE_REGISTRY.keys()) == expected
 
@@ -48,10 +54,17 @@ class TestPitchSweepEngine:
     def test_render_produces_audio(self):
         from audio.synths.drum.engines.pitch_sweep import PitchSweepEngine
 
-        engine = PitchSweepEngine(note=36, velocity=100, params={
-            "pitch": -12.0, "decay": 0.4,
-            "sweep_range": 105.0, "sweep_time": 0.08, "click": 0.5,
-        })
+        engine = PitchSweepEngine(
+            note=36,
+            velocity=100,
+            params={
+                "pitch": -12.0,
+                "decay": 0.4,
+                "sweep_range": 105.0,
+                "sweep_time": 0.08,
+                "click": 0.5,
+            },
+        )
         buf = engine.render(256)
         assert buf.shape == (256,)
         assert buf.dtype == np.float32
@@ -60,10 +73,17 @@ class TestPitchSweepEngine:
     def test_goes_silent(self):
         from audio.synths.drum.engines.pitch_sweep import PitchSweepEngine
 
-        engine = PitchSweepEngine(note=36, velocity=100, params={
-            "pitch": 0.0, "decay": 0.01, "sweep_range": 50.0,
-            "sweep_time": 0.01, "click": 0.0,
-        })
+        engine = PitchSweepEngine(
+            note=36,
+            velocity=100,
+            params={
+                "pitch": 0.0,
+                "decay": 0.01,
+                "sweep_range": 50.0,
+                "sweep_time": 0.01,
+                "click": 0.0,
+            },
+        )
         for _ in range(100):
             engine.render(256)
             if engine.is_done:
@@ -73,10 +93,20 @@ class TestPitchSweepEngine:
     def test_pitch_affects_frequency(self):
         from audio.synths.drum.engines.pitch_sweep import PitchSweepEngine
 
-        params_low = {"pitch": -12.0, "decay": 0.3, "sweep_range": 50.0,
-                      "sweep_time": 0.05, "click": 0.0}
-        params_high = {"pitch": 12.0, "decay": 0.3, "sweep_range": 50.0,
-                       "sweep_time": 0.05, "click": 0.0}
+        params_low = {
+            "pitch": -12.0,
+            "decay": 0.3,
+            "sweep_range": 50.0,
+            "sweep_time": 0.05,
+            "click": 0.0,
+        }
+        params_high = {
+            "pitch": 12.0,
+            "decay": 0.3,
+            "sweep_range": 50.0,
+            "sweep_time": 0.05,
+            "click": 0.0,
+        }
         eng_low = PitchSweepEngine(note=36, velocity=100, params=params_low)
         eng_high = PitchSweepEngine(note=36, velocity=100, params=params_high)
         buf_low = eng_low.render(1024)
@@ -91,10 +121,17 @@ class TestToneNoiseEngine:
     def test_render_produces_audio(self):
         from audio.synths.drum.engines.tone_noise import ToneNoiseEngine
 
-        engine = ToneNoiseEngine(note=38, velocity=100, params={
-            "pitch": 0.0, "decay": 0.2, "noise_mix": 0.6,
-            "tone_freq": 180.0, "noise_cutoff": 5000.0,
-        })
+        engine = ToneNoiseEngine(
+            note=38,
+            velocity=100,
+            params={
+                "pitch": 0.0,
+                "decay": 0.2,
+                "noise_mix": 0.6,
+                "tone_freq": 180.0,
+                "noise_cutoff": 5000.0,
+            },
+        )
         buf = engine.render(256)
         assert buf.shape == (256,)
         assert buf.dtype == np.float32
@@ -104,15 +141,29 @@ class TestToneNoiseEngine:
         from audio.synths.drum.engines.tone_noise import ToneNoiseEngine
 
         np.random.seed(42)
-        eng_tone = ToneNoiseEngine(note=38, velocity=100, params={
-            "pitch": 0.0, "decay": 0.2, "noise_mix": 0.0,
-            "tone_freq": 180.0, "noise_cutoff": 5000.0,
-        })
+        eng_tone = ToneNoiseEngine(
+            note=38,
+            velocity=100,
+            params={
+                "pitch": 0.0,
+                "decay": 0.2,
+                "noise_mix": 0.0,
+                "tone_freq": 180.0,
+                "noise_cutoff": 5000.0,
+            },
+        )
         np.random.seed(42)
-        eng_noise = ToneNoiseEngine(note=38, velocity=100, params={
-            "pitch": 0.0, "decay": 0.2, "noise_mix": 1.0,
-            "tone_freq": 180.0, "noise_cutoff": 5000.0,
-        })
+        eng_noise = ToneNoiseEngine(
+            note=38,
+            velocity=100,
+            params={
+                "pitch": 0.0,
+                "decay": 0.2,
+                "noise_mix": 1.0,
+                "tone_freq": 180.0,
+                "noise_cutoff": 5000.0,
+            },
+        )
         buf_tone = eng_tone.render(1024)
         buf_noise = eng_noise.render(1024)
         assert not np.allclose(buf_tone, buf_noise)
@@ -120,10 +171,17 @@ class TestToneNoiseEngine:
     def test_goes_silent(self):
         from audio.synths.drum.engines.tone_noise import ToneNoiseEngine
 
-        engine = ToneNoiseEngine(note=38, velocity=100, params={
-            "pitch": 0.0, "decay": 0.01, "noise_mix": 0.5,
-            "tone_freq": 180.0, "noise_cutoff": 5000.0,
-        })
+        engine = ToneNoiseEngine(
+            note=38,
+            velocity=100,
+            params={
+                "pitch": 0.0,
+                "decay": 0.01,
+                "noise_mix": 0.5,
+                "tone_freq": 180.0,
+                "noise_cutoff": 5000.0,
+            },
+        )
         for _ in range(100):
             engine.render(256)
             if engine.is_done:
@@ -138,11 +196,19 @@ class TestMetallicEngine:
     def test_render_produces_audio(self):
         from audio.synths.drum.engines.metallic import MetallicEngine
 
-        engine = MetallicEngine(note=42, velocity=100, params={
-            "pitch": 0.0, "decay": 0.08, "num_oscs": 6,
-            "freq_base": 400.0, "freq_spread": 1.5,
-            "bp_freq": 10000.0, "bp_q": 1.0,
-        })
+        engine = MetallicEngine(
+            note=42,
+            velocity=100,
+            params={
+                "pitch": 0.0,
+                "decay": 0.08,
+                "num_oscs": 6,
+                "freq_base": 400.0,
+                "freq_spread": 1.5,
+                "bp_freq": 10000.0,
+                "bp_q": 1.0,
+            },
+        )
         buf = engine.render(256)
         assert buf.shape == (256,)
         assert buf.dtype == np.float32
@@ -151,11 +217,19 @@ class TestMetallicEngine:
     def test_goes_silent(self):
         from audio.synths.drum.engines.metallic import MetallicEngine
 
-        engine = MetallicEngine(note=42, velocity=100, params={
-            "pitch": 0.0, "decay": 0.01, "num_oscs": 6,
-            "freq_base": 400.0, "freq_spread": 1.5,
-            "bp_freq": 10000.0, "bp_q": 1.0,
-        })
+        engine = MetallicEngine(
+            note=42,
+            velocity=100,
+            params={
+                "pitch": 0.0,
+                "decay": 0.01,
+                "num_oscs": 6,
+                "freq_base": 400.0,
+                "freq_spread": 1.5,
+                "bp_freq": 10000.0,
+                "bp_q": 1.0,
+            },
+        )
         for _ in range(100):
             engine.render(256)
             if engine.is_done:
@@ -165,16 +239,32 @@ class TestMetallicEngine:
     def test_longer_decay_for_open_hat(self):
         from audio.synths.drum.engines.metallic import MetallicEngine
 
-        eng_closed = MetallicEngine(note=42, velocity=100, params={
-            "pitch": 0.0, "decay": 0.08, "num_oscs": 6,
-            "freq_base": 400.0, "freq_spread": 1.5,
-            "bp_freq": 10000.0, "bp_q": 1.0,
-        })
-        eng_open = MetallicEngine(note=46, velocity=100, params={
-            "pitch": 0.0, "decay": 0.5, "num_oscs": 6,
-            "freq_base": 400.0, "freq_spread": 1.5,
-            "bp_freq": 10000.0, "bp_q": 1.0,
-        })
+        eng_closed = MetallicEngine(
+            note=42,
+            velocity=100,
+            params={
+                "pitch": 0.0,
+                "decay": 0.08,
+                "num_oscs": 6,
+                "freq_base": 400.0,
+                "freq_spread": 1.5,
+                "bp_freq": 10000.0,
+                "bp_q": 1.0,
+            },
+        )
+        eng_open = MetallicEngine(
+            note=46,
+            velocity=100,
+            params={
+                "pitch": 0.0,
+                "decay": 0.5,
+                "num_oscs": 6,
+                "freq_base": 400.0,
+                "freq_spread": 1.5,
+                "bp_freq": 10000.0,
+                "bp_q": 1.0,
+            },
+        )
         n_frames = int(0.2 * 48000)
         buf_closed = eng_closed.render(n_frames)
         buf_open = eng_open.render(n_frames)
@@ -190,10 +280,17 @@ class TestNoiseBurstEngine:
     def test_render_produces_audio(self):
         from audio.synths.drum.engines.noise_burst import NoiseBurstEngine
 
-        engine = NoiseBurstEngine(note=39, velocity=100, params={
-            "pitch": 0.0, "decay": 0.15, "bursts": 3,
-            "burst_gap": 0.02, "hp_freq": 1000.0,
-        })
+        engine = NoiseBurstEngine(
+            note=39,
+            velocity=100,
+            params={
+                "pitch": 0.0,
+                "decay": 0.15,
+                "bursts": 3,
+                "burst_gap": 0.02,
+                "hp_freq": 1000.0,
+            },
+        )
         buf = engine.render(256)
         assert buf.shape == (256,)
         assert buf.dtype == np.float32
@@ -202,10 +299,17 @@ class TestNoiseBurstEngine:
     def test_single_burst_for_maracas(self):
         from audio.synths.drum.engines.noise_burst import NoiseBurstEngine
 
-        engine = NoiseBurstEngine(note=70, velocity=100, params={
-            "pitch": 0.0, "decay": 0.03, "bursts": 1,
-            "burst_gap": 0.0, "hp_freq": 5000.0,
-        })
+        engine = NoiseBurstEngine(
+            note=70,
+            velocity=100,
+            params={
+                "pitch": 0.0,
+                "decay": 0.03,
+                "bursts": 1,
+                "burst_gap": 0.0,
+                "hp_freq": 5000.0,
+            },
+        )
         for _ in range(50):
             engine.render(256)
             if engine.is_done:
@@ -215,10 +319,17 @@ class TestNoiseBurstEngine:
     def test_multiple_bursts_create_clap_feel(self):
         from audio.synths.drum.engines.noise_burst import NoiseBurstEngine
 
-        engine = NoiseBurstEngine(note=39, velocity=100, params={
-            "pitch": 0.0, "decay": 0.15, "bursts": 3,
-            "burst_gap": 0.015, "hp_freq": 1000.0,
-        })
+        engine = NoiseBurstEngine(
+            note=39,
+            velocity=100,
+            params={
+                "pitch": 0.0,
+                "decay": 0.15,
+                "bursts": 3,
+                "burst_gap": 0.015,
+                "hp_freq": 1000.0,
+            },
+        )
         gap_samples = int(3 * 0.015 * 48000)
         buf = engine.render(gap_samples + 256)
         assert np.max(np.abs(buf)) > 0.01
@@ -231,10 +342,17 @@ class TestDualOscEngine:
     def test_render_produces_audio(self):
         from audio.synths.drum.engines.dual_osc import DualOscEngine
 
-        engine = DualOscEngine(note=56, velocity=100, params={
-            "pitch": 0.0, "decay": 0.3, "freq1": 560.0,
-            "freq2": 845.0, "mix": 0.5,
-        })
+        engine = DualOscEngine(
+            note=56,
+            velocity=100,
+            params={
+                "pitch": 0.0,
+                "decay": 0.3,
+                "freq1": 560.0,
+                "freq2": 845.0,
+                "mix": 0.5,
+            },
+        )
         buf = engine.render(256)
         assert buf.shape == (256,)
         assert buf.dtype == np.float32
@@ -243,10 +361,17 @@ class TestDualOscEngine:
     def test_goes_silent(self):
         from audio.synths.drum.engines.dual_osc import DualOscEngine
 
-        engine = DualOscEngine(note=56, velocity=100, params={
-            "pitch": 0.0, "decay": 0.01, "freq1": 560.0,
-            "freq2": 845.0, "mix": 0.5,
-        })
+        engine = DualOscEngine(
+            note=56,
+            velocity=100,
+            params={
+                "pitch": 0.0,
+                "decay": 0.01,
+                "freq1": 560.0,
+                "freq2": 845.0,
+                "mix": 0.5,
+            },
+        )
         for _ in range(100):
             engine.render(256)
             if engine.is_done:
@@ -261,9 +386,15 @@ class TestPingEngine:
     def test_render_produces_audio(self):
         from audio.synths.drum.engines.ping import PingEngine
 
-        engine = PingEngine(note=37, velocity=100, params={
-            "pitch": 12.0, "decay": 0.05, "click_mix": 0.3,
-        })
+        engine = PingEngine(
+            note=37,
+            velocity=100,
+            params={
+                "pitch": 12.0,
+                "decay": 0.05,
+                "click_mix": 0.3,
+            },
+        )
         buf = engine.render(256)
         assert buf.shape == (256,)
         assert buf.dtype == np.float32
@@ -272,9 +403,15 @@ class TestPingEngine:
     def test_very_short_claves(self):
         from audio.synths.drum.engines.ping import PingEngine
 
-        engine = PingEngine(note=75, velocity=100, params={
-            "pitch": 17.0, "decay": 0.03, "click_mix": 0.0,
-        })
+        engine = PingEngine(
+            note=75,
+            velocity=100,
+            params={
+                "pitch": 17.0,
+                "decay": 0.03,
+                "click_mix": 0.0,
+            },
+        )
         for _ in range(50):
             engine.render(256)
             if engine.is_done:
@@ -289,9 +426,14 @@ class TestSampleEngine:
     def test_empty_file_produces_silence(self):
         from audio.synths.drum.engines.sample import SampleEngine
 
-        engine = SampleEngine(note=36, velocity=100, params={
-            "file": "", "pitch": 0.0,
-        })
+        engine = SampleEngine(
+            note=36,
+            velocity=100,
+            params={
+                "file": "",
+                "pitch": 0.0,
+            },
+        )
         buf = engine.render(256)
         assert buf.shape == (256,)
         assert np.allclose(buf, 0.0)
@@ -300,9 +442,14 @@ class TestSampleEngine:
     def test_nonexistent_file_produces_silence(self):
         from audio.synths.drum.engines.sample import SampleEngine
 
-        engine = SampleEngine(note=36, velocity=100, params={
-            "file": "/nonexistent/path.wav", "pitch": 0.0,
-        })
+        engine = SampleEngine(
+            note=36,
+            velocity=100,
+            params={
+                "file": "/nonexistent/path.wav",
+                "pitch": 0.0,
+            },
+        )
         buf = engine.render(256)
         assert buf.shape == (256,)
         assert np.allclose(buf, 0.0)
@@ -311,9 +458,14 @@ class TestSampleEngine:
     def test_render_shape(self):
         from audio.synths.drum.engines.sample import SampleEngine
 
-        engine = SampleEngine(note=36, velocity=100, params={
-            "file": "", "pitch": 0.0,
-        })
+        engine = SampleEngine(
+            note=36,
+            velocity=100,
+            params={
+                "file": "",
+                "pitch": 0.0,
+            },
+        )
         buf = engine.render(512)
         assert buf.shape == (512,)
         assert buf.dtype == np.float32
@@ -323,6 +475,21 @@ class TestSampleEngine:
 
 
 class TestDrumVoice:
+    def test_p_returns_track_level_volume_from_patch(self):
+        from audio.synths.drum import DEFAULT_808_KIT, DrumVoice
+
+        # Any: a drum patch mixes kit slots (dicts) with track-level params (floats).
+        kit: dict[str, Any] = copy.deepcopy(DEFAULT_808_KIT)
+        kit["volume"] = 0.4
+        voice = DrumVoice(note=36, velocity=100, patch=kit)
+        assert voice.p("volume") == pytest.approx(0.4)
+
+    def test_p_defaults_track_level_volume(self):
+        from audio.synths.drum import DEFAULT_808_KIT, DrumVoice
+
+        voice = DrumVoice(note=36, velocity=100, patch=copy.deepcopy(DEFAULT_808_KIT))
+        assert voice.p("volume") == DrumVoice.PARAMS["volume"].default
+
     def test_render_shape(self):
         from audio.synths.drum import DEFAULT_808_KIT, DrumVoice
 
@@ -386,9 +553,22 @@ class TestDrumVoice:
         from audio.synths.drum import DEFAULT_808_KIT
 
         expected_slots = {
-            "kick", "snare", "tom3", "tom2", "tom1", "rimshot",
-            "clap", "cowbell", "crash", "ohh", "hihat",
-            "hiconga", "midconga", "loconga", "maracas", "claves",
+            "kick",
+            "snare",
+            "tom3",
+            "tom2",
+            "tom1",
+            "rimshot",
+            "clap",
+            "cowbell",
+            "crash",
+            "ohh",
+            "hihat",
+            "hiconga",
+            "midconga",
+            "loconga",
+            "maracas",
+            "claves",
         }
         assert set(DEFAULT_808_KIT.keys()) == expected_slots
 
@@ -434,10 +614,10 @@ class TestDrumRegistration:
 class TestKitCommands:
     @pytest.fixture()
     def chat(self):
-        from sequencer import ChatInterface
+        from core.interface import CommandInterface
 
         with mock_patch("mido.open_output", return_value=MagicMock()):
-            ci = ChatInterface()
+            ci = CommandInterface()
         ci.handle("mktrack drums audio")
         ci.handle("instrument drums drum")
         return ci
@@ -485,10 +665,10 @@ class TestKitCommands:
 
 class TestDrumInstrumentAssignment:
     def test_instrument_drum_populates_kit(self):
-        from sequencer import ChatInterface
+        from core.interface import CommandInterface
 
         with mock_patch("mido.open_output", return_value=MagicMock()):
-            ci = ChatInterface()
+            ci = CommandInterface()
         ci.handle("mktrack drums audio")
         ci.handle("instrument drums drum")
         kit = ci.seq.tracks["drums"].patch
@@ -499,10 +679,10 @@ class TestDrumInstrumentAssignment:
 
     def test_instrument_drum_preserves_existing_kit(self):
         """If patch already has kit data, don't overwrite."""
-        from sequencer import ChatInterface
+        from core.interface import CommandInterface
 
         with mock_patch("mido.open_output", return_value=MagicMock()):
-            ci = ChatInterface()
+            ci = CommandInterface()
         ci.handle("mktrack drums audio")
         ci.handle("instrument drums drum")
         ci.seq.tracks["drums"].patch["kick"]["decay"] = 0.99
@@ -511,10 +691,10 @@ class TestDrumInstrumentAssignment:
         assert ci.seq.tracks["drums"].patch["kick"]["decay"] == pytest.approx(0.99)
 
     def test_instrument_non_drum_does_not_populate_kit(self):
-        from sequencer import ChatInterface
+        from core.interface import CommandInterface
 
         with mock_patch("mido.open_output", return_value=MagicMock()):
-            ci = ChatInterface()
+            ci = CommandInterface()
         ci.handle("mktrack bass audio")
         ci.handle("instrument bass sine")
         patch = ci.seq.tracks["bass"].patch

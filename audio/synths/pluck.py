@@ -17,11 +17,11 @@ from audio.voice import Voice
 
 # Named material presets for the `material` semantic param.
 MATERIAL_PRESETS: dict[str, dict[str, float]] = {
-    "nylon":  {"damping": 0.4, "brightness": 0.5, "stretch": 1.0},
-    "steel":  {"damping": 0.15, "brightness": 0.9, "stretch": 1.0},
-    "glass":  {"damping": 0.05, "brightness": 1.0, "stretch": 1.02},
-    "muted":  {"damping": 0.7, "brightness": 0.2, "stretch": 1.0},
-    "bell":   {"damping": 0.02, "brightness": 0.8, "stretch": 1.05},
+    "nylon": {"damping": 0.4, "brightness": 0.5, "stretch": 1.0},
+    "steel": {"damping": 0.15, "brightness": 0.9, "stretch": 1.0},
+    "glass": {"damping": 0.05, "brightness": 1.0, "stretch": 1.02},
+    "muted": {"damping": 0.7, "brightness": 0.2, "stretch": 1.0},
+    "bell": {"damping": 0.02, "brightness": 0.8, "stretch": 1.05},
     "rubber": {"damping": 0.6, "brightness": 0.1, "stretch": 0.98},
 }
 
@@ -33,22 +33,40 @@ class PluckVoice(Voice):
 
     PARAMS = {
         "damping": Param(
-            default=0.2, min=0.0, max=0.95, label="Damping",
+            default=0.2,
+            min=0.0,
+            max=0.95,
+            label="Damping",
         ),
         "brightness": Param(
-            default=0.7, min=0.0, max=1.0, label="Brightness",
+            default=0.7,
+            min=0.0,
+            max=1.0,
+            label="Brightness",
         ),
         "stretch": Param(
-            default=1.0, min=0.9, max=1.1, label="Stretch",
+            default=1.0,
+            min=0.9,
+            max=1.1,
+            label="Stretch",
         ),
         "pick_pos": Param(
-            default=0.5, min=0.02, max=0.98, label="Pick Position",
+            default=0.5,
+            min=0.02,
+            max=0.98,
+            label="Pick Position",
         ),
         "body": Param(
-            default=0.0, min=0.0, max=0.3, label="Body Resonance",
+            default=0.0,
+            min=0.0,
+            max=0.3,
+            label="Body Resonance",
         ),
         "volume": Param(
-            default=0.8, min=0.0, max=1.0, label="Volume",
+            default=0.8,
+            min=0.0,
+            max=1.0,
+            label="Volume",
         ),
     }
 
@@ -58,11 +76,13 @@ class PluckVoice(Voice):
             "help": "String material preset",
         },
         "size": {
-            "min": 0.0, "max": 1.0,
+            "min": 0.0,
+            "max": 1.0,
             "help": "Instrument body size (affects stretch & resonance)",
         },
         "pick": {
-            "min": 0.0, "max": 1.0,
+            "min": 0.0,
+            "max": 1.0,
             "help": "Pick position (0=bridge, 1=middle)",
         },
     }
@@ -73,9 +93,7 @@ class PluckVoice(Voice):
         if name == "material":
             val = raw_val.lower()
             if val not in MATERIAL_PRESETS:
-                raise ValueError(
-                    f"must be one of: {', '.join(MATERIAL_PRESETS.keys())}"
-                )
+                raise ValueError(f"must be one of: {', '.join(MATERIAL_PRESETS.keys())}")
             preset = MATERIAL_PRESETS[val]
             changed = []
             for k, v in preset.items():

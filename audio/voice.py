@@ -19,22 +19,21 @@ class Voice:
     """
 
     SAMPLE_RATE: int = 48000  # set by AudioEngine at startup
-    SYNTH_NAME: str = ""      # short name used in @ commands, e.g. "sine", "subtr"
+    SYNTH_NAME: str = ""  # short name used in @ commands, e.g. "sine", "subtr"
 
     # Subclasses override this with their parameter schema
     PARAMS: dict[str, Param] = {}
 
-    def __init__(self, note: int, velocity: int,
-                 patch: dict[str, ParamValue] | None = None) -> None:
+    def __init__(
+        self, note: int, velocity: int, patch: dict[str, ParamValue] | None = None
+    ) -> None:
         self.note = note
         self.velocity = velocity
         self.amplitude = velocity / 127.0
         self.active = True
         self._released = False
         # Merge defaults with provided patch
-        self._patch: dict[str, ParamValue] = {
-            k: p.default for k, p in self.PARAMS.items()
-        }
+        self._patch: dict[str, ParamValue] = {k: p.default for k, p in self.PARAMS.items()}
         if patch:
             self._patch.update(patch)
 

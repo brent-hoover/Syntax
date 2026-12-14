@@ -1,24 +1,21 @@
 """Tests for the sequencer command interface.
 
-Each test creates a fresh ChatInterface, issues commands via chat.handle(),
+Each test creates a fresh CommandInterface, issues commands via chat.handle(),
 and asserts on the output lines returned.
 """
 
 import json
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 import pytest
 
-from sequencer import (
-    _GM_DRUM_DEFAULTS,
-    DRUM_MAP,
-    OCTAVE_PRESETS,
-    ChatInterface,
-    Pattern,
-    note_name_to_midi,
-    remap_drum_notes,
-)
+from core.constants import _GM_DRUM_DEFAULTS, DRUM_MAP, OCTAVE_PRESETS
+from core.helpers import note_name_to_midi
+from core.interface import CommandInterface
+from core.pattern import Pattern, remap_drum_notes
 
 
 @pytest.fixture(autouse=True)
@@ -30,8 +27,8 @@ def _reset_drum_map():
 
 @pytest.fixture()
 def chat():
-    """Create a fresh ChatInterface for each test."""
-    return ChatInterface()
+    """Create a fresh CommandInterface for each test."""
+    return CommandInterface()
 
 
 def run(chat, cmd):
@@ -160,7 +157,7 @@ class TestDrummapRemap:
             chat.seq.save(f.name)
             tmppath = f.name
 
-        chat2 = ChatInterface()
+        chat2 = CommandInterface()
         out = run(chat2, f"load {tmppath}")
         pat2 = chat2.seq.patterns["drums"]
         step0_notes2 = [n for n, v, g in pat2.data[0]]
@@ -663,7 +660,7 @@ class TestSaveLoad:
             tmppath = f.name
         run(chat, f"save {tmppath}")
 
-        chat2 = ChatInterface()
+        chat2 = CommandInterface()
         run(chat2, f"load {tmppath}")
         assert "drums" in chat2.seq.patterns
         assert chat2.seq.bpm == 140
@@ -1184,3 +1181,12 @@ class TestScaleKeyword:
         run(chat, "new bass 8 0")
         out = run(chat, "arp bass C3,E3,G3 up")
         assert any("✓" in line for line in out)
+
+
+def test_command_interface_import_does_not_load_audio_backend():
+    """The MIDI-only CLI must start on machines without PortAudio (sounddevice)."""
+    probe = "import sys, core.interface; print('sounddevice' in sys.modules)"
+    completed = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+    )
+    assert completed.stdout.strip() == "False"

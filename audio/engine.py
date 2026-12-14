@@ -19,15 +19,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 48000
-BLOCK_SIZE = 256        # frames per callback (~5.3ms at 48kHz)
-MAX_VOICES = 32         # hard polyphony ceiling
+BLOCK_SIZE = 256  # frames per callback (~5.3ms at 48kHz)
+MAX_VOICES = 32  # hard polyphony ceiling
 
 
 @dataclass
 class NoteEvent:
     """A note-on or note-off event pushed from the sequencer thread."""
+
     note: int
-    velocity: int           # 0 = note-off
+    velocity: int  # 0 = note-off
     track_name: str
     patch: dict | None = None  # snapshot of track patch at fire time
 
@@ -63,13 +64,12 @@ class AudioEngine:
 
     # ── Note events (called from sequencer thread) ────────────────────────
 
-    def note_on(self, note: int, velocity: int, track_name: str,
-                patch: dict | None = None) -> None:
+    def note_on(self, note: int, velocity: int, track_name: str, patch: dict | None = None) -> None:
         """Push a note-on event with the current patch snapshot."""
         if velocity > 0:
-            self._event_queue.put(NoteEvent(note=note, velocity=velocity,
-                                            track_name=track_name,
-                                            patch=patch))
+            self._event_queue.put(
+                NoteEvent(note=note, velocity=velocity, track_name=track_name, patch=patch)
+            )
 
     def note_off(self, note: int, track_name: str) -> None:
         """Push a note-off event. Velocity 0 signals release."""
@@ -77,8 +77,7 @@ class AudioEngine:
 
     # ── Audio callback (runs on PortAudio thread) ─────────────────────────
 
-    def _callback(self, outdata: np.ndarray, frames: int,
-                  time_info, status) -> None:
+    def _callback(self, outdata: np.ndarray, frames: int, time_info, status) -> None:
         """Fill outdata with mixed voice audio. Must be non-blocking."""
         if status:
             logger.warning("Audio callback status: %s", status)
@@ -103,11 +102,8 @@ class AudioEngine:
                         # Steal the oldest voice to make room
                         self._voices[0].release()
                         self._voices.pop(0)
-                        logger.debug("Voice pool full — stole oldest voice for note %d",
-                                     event.note)
-                    self._voices.append(
-                        factory(event.note, event.velocity, event.patch)
-                    )
+                        logger.debug("Voice pool full — stole oldest voice for note %d", event.note)
+                    self._voices.append(factory(event.note, event.velocity, event.patch))
 
         # Mix active voices into output buffer
         outdata.fill(0.0)

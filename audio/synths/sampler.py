@@ -29,21 +29,20 @@ class SamplerVoice(Voice):
     SYNTH_NAME = "sampler"
 
     PARAMS = {
-        "file":    Param(default="", label="File"),
-        "pitch":   Param(default=0.0, min=-24.0, max=24.0, unit="semitones", label="Pitch"),
-        "start":   Param(default=0.0, min=0.0, max=1.0, label="Start"),
-        "end":     Param(default=1.0, min=0.0, max=1.0, label="End"),
-        "loop":    Param(default="off", choices=["off", "on"], label="Loop"),
-        "attack":  Param(default=0.005, min=0.0, max=1.0, unit="s", label="Attack"),
+        "file": Param(default="", label="File"),
+        "pitch": Param(default=0.0, min=-24.0, max=24.0, unit="semitones", label="Pitch"),
+        "start": Param(default=0.0, min=0.0, max=1.0, label="Start"),
+        "end": Param(default=1.0, min=0.0, max=1.0, label="End"),
+        "loop": Param(default="off", choices=["off", "on"], label="Loop"),
+        "attack": Param(default=0.005, min=0.0, max=1.0, unit="s", label="Attack"),
         "release": Param(default=0.1, min=0.0, max=5.0, unit="s", label="Release"),
-        "volume":  Param(default=1.0, min=0.0, max=1.0, label="Volume"),
+        "volume": Param(default=1.0, min=0.0, max=1.0, label="Volume"),
     }
 
     # Class-level sample cache: filepath → mono float32 ndarray at engine sample rate
     _cache: dict[str, np.ndarray] = {}
 
-    def __init__(self, note: int, velocity: int,
-                 patch: dict | None = None) -> None:
+    def __init__(self, note: int, velocity: int, patch: dict | None = None) -> None:
         super().__init__(note, velocity, patch)
 
         filepath = str(self.p("file"))
@@ -51,13 +50,13 @@ class SamplerVoice(Voice):
 
         if len(self._data) > 0:
             start_norm = float(self.p("start"))
-            end_norm   = float(self.p("end"))
-            total      = len(self._data)
+            end_norm = float(self.p("end"))
+            total = len(self._data)
             self._start_frame = max(0, int(start_norm * total))
-            self._end_frame   = min(total, max(self._start_frame + 1, int(end_norm * total)))
+            self._end_frame = min(total, max(self._start_frame + 1, int(end_norm * total)))
         else:
             self._start_frame = 0
-            self._end_frame   = 0
+            self._end_frame = 0
 
         # Pitch increment: semitone offset from reference note + manual pitch param
         semitones = (note - _REFERENCE_NOTE) + float(self.p("pitch"))
@@ -66,12 +65,12 @@ class SamplerVoice(Voice):
         self._loop = str(self.p("loop")) == "on"
 
         sr = self.SAMPLE_RATE
-        self._attack_s  = max(1, int(float(self.p("attack"))  * sr))
+        self._attack_s = max(1, int(float(self.p("attack")) * sr))
         self._release_s = max(1, int(float(self.p("release")) * sr))
-        self._env_level     = 0.0
-        self._env_stage     = "attack"
+        self._env_level = 0.0
+        self._env_stage = "attack"
         self._release_level = 0.0
-        self._env_count     = 0
+        self._env_count = 0
 
     # ── Sample loading ────────────────────────────────────────────────────
 
@@ -87,6 +86,7 @@ class SamplerVoice(Voice):
             return cls._cache[filepath]
         try:
             import soundfile as sf
+
             data, file_sr = sf.read(filepath, dtype="float32", always_2d=False)
         except Exception as exc:
             logger.warning("SamplerVoice: could not load '%s': %s", filepath, exc)
@@ -105,8 +105,9 @@ class SamplerVoice(Voice):
             data = np.interp(old_idx, np.arange(len(data)), data).astype(np.float32)
 
         cls._cache[filepath] = data
-        logger.debug("SamplerVoice: loaded '%s' (%d frames at %dHz)",
-                     filepath, len(data), engine_sr)
+        logger.debug(
+            "SamplerVoice: loaded '%s' (%d frames at %dHz)", filepath, len(data), engine_sr
+        )
         return data
 
     @classmethod

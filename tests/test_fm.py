@@ -21,8 +21,7 @@ class TestFMVoice:
         assert np.max(np.abs(buf)) > 0.01
 
     def test_release_deactivates(self):
-        voice = FMVoice(60, 100, {"attack": 0.001, "decay": 0.01,
-                                   "sustain": 0.5, "release": 0.01})
+        voice = FMVoice(60, 100, {"attack": 0.001, "decay": 0.01, "sustain": 0.5, "release": 0.01})
         voice.render(256)
         voice.release()
         # Render enough for release to finish
@@ -76,6 +75,7 @@ class TestFMVoice:
 class TestFMRegistration:
     def test_fm_is_registered(self):
         from audio.registry import get_voice
+
         assert get_voice("fm") is FMVoice
 
 

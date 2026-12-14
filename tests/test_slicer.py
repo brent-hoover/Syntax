@@ -41,12 +41,14 @@ class TestSlicePlayback:
         t1 = np.arange(slice_len) / sr
         t2 = np.arange(slice_len) / sr
         t3 = np.arange(slice_len) / sr
-        data = np.concatenate([
-            np.sin(2 * np.pi * 440 * t0),
-            np.sin(2 * np.pi * 880 * t1),
-            np.sin(2 * np.pi * 220 * t2),
-            np.sin(2 * np.pi * 660 * t3),
-        ]).astype(np.float32)
+        data = np.concatenate(
+            [
+                np.sin(2 * np.pi * 440 * t0),
+                np.sin(2 * np.pi * 880 * t1),
+                np.sin(2 * np.pi * 220 * t2),
+                np.sin(2 * np.pi * 660 * t3),
+            ]
+        ).astype(np.float32)
         SlicerVoice._cache["test_loop.wav"] = data
         yield
         SlicerVoice._cache.pop("test_loop.wav", None)
@@ -164,6 +166,7 @@ class TestSlicerSemanticParams:
 
     def test_all_chop_values_valid(self):
         from audio.synths.slicer import CHOP_VALUES
+
         for name in CHOP_VALUES:
             patch = {}
             SlicerVoice.apply_semantic("chop", name, patch)
@@ -177,4 +180,5 @@ class TestSlicerSemanticParams:
 class TestSlicerRegistration:
     def test_slicer_is_registered(self):
         from audio.registry import get_voice
+
         assert get_voice("slicer") is SlicerVoice
