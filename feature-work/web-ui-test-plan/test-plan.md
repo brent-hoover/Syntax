@@ -107,7 +107,7 @@ Scenario: Undo of a key change updates the UI
 
 ### 5.2 Command input and WebSocket lifecycle
 
-Code: `sendCommand` (`app.js:241`), `connect` (`app.js:74`).
+Code: `sendCommand` (`app.js:240`), `connect` (`app.js:74`).
 
 Suspected:
 - `sendCommand` puts `> line` in the log before `ws.send`. While the socket reconnects, `send` either throws (CONNECTING) or drops the data silently (CLOSED). The log then shows a command that never ran.
