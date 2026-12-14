@@ -126,7 +126,7 @@ class DrumVoice(Voice):
         # The patch is the whole kit: drum names map to slot dicts, and track-level
         # params (PARAMS keys, "_master_volume") sit beside them. Any: mixed values.
         self._kit: dict[str, Any] = patch or {}
-        track_params = {k: v for k, v in self._kit.items() if k in self.PARAMS}
+        track_params = {k: self._kit[k] for k in self.PARAMS if k in self._kit}
         super().__init__(note, velocity, track_params)
 
         # Look up which drum sound this note maps to
