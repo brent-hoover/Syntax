@@ -32,25 +32,27 @@ Existing assets:
 
 - `tests/test_ui.py` — 10 Playwright tests (mute, velocity, transport, grid, overview, command input).
 - `tests/test_server.py` — HTTP + WebSocket contract tests with FastAPI's test client.
-- `TEST_PLAN.md` — 380-line manual checklist, 16 sections. Stays as the exploratory script (§6.4).
+- `TEST_PLAN.md` — 380-line manual checklist, 16 sections. Stays as the exploratory script (§6).
 - CI (`.github/workflows/ci.yml`) already has a Playwright job (`playwright install --with-deps chromium`).
 
 ## 3. Harness problems — fix before writing new UI tests
 
-Found by reading `tests/conftest.py`, `tests/test_ui.py`, and `server.py`. Each one makes
-UI results untrustworthy, which feeds the "fixes don't converge" loop.
+Found by reading `tests/conftest.py`, `tests/test_ui.py`, `server.py`, and `core/interface.py`.
+Each one makes test results untrustworthy, which feeds the "fixes don't converge" loop.
 
-| # | Problem | Evidence | Effect | Fix |
-|---|---|---|---|---|
-| H1 | One server for the whole test session | `server` fixture is `scope="session"` | State leaks between tests. `test_velocity…` and `test_new_pattern_shows_filled_cells` both run `new test 8 9` + `put test …` on the same server, so the filled-cell counts depend on test order. | Reset state per test: a test-only reset (e.g. a `reset` command or `POST /api/session` with an empty session) in a function-scoped fixture. |
-| H2 | Tests read and write the developer's real autosave | `AUTOSAVE_PATH = Path(__file__).parent / ".autosave.json"`; `_autoload()` runs on import; `atexit` autosave | The test server starts with the developer's last session. On shutdown it most likely overwrites that session with test data (uvicorn exits cleanly on SIGTERM, so `atexit` runs — to confirm). | Make the autosave path configurable (env var); the fixture points it to `tmp_path`. Ties to `y2zm`. |
-| H3 | Fixed sleeps | `page.wait_for_timeout(500)` after every command | Slow → flaky false failures; fast → hides races. | Wait on a condition: a log line, or a `data-state-version` attribute that the UI bumps on each `state` message. |
-| H4 | Real MIDI port in UI tests | `_mock_midi_port` is skipped when `server` is used | Port exhaustion on macOS; fails on Linux CI without ALSA. | Fake output port, injected (`4ar7`). |
-| H5 | Alpine.js from CDN, floating major | `alpinejs@3` from jsdelivr in `index.html` | UI tests need network access; an Alpine release can change behavior with no change in the repo. | Vendor a pinned Alpine into `static/` (needs owner OK — it is a dependency change). |
-| H6 | Browser state carries over | `log`, `aiLog`, `commandHistory`, `layoutWidth` are kept in `localStorage` | Stale log lines from older sessions look like current output. | New browser context per test (pytest-playwright default — confirm); manual `[FRESH]` already covers it. |
+| # | Problem | Evidence | Effect | Fix | kata |
+|---|---|---|---|---|---|
+| H1 | One server for the whole UI test session | `server` fixture is `scope="session"` | State leaks between tests: BPM, key, snap, arrangement, drum map, undo history, project macros. `reset` does not help: it keeps BPM, key, snap, arrangement and drum map (`cmd_reset`, `core/interface.py:1908`), and it is mode-routed, so in rack/synth mode it can reset synth parameters instead. `POST /api/session` keeps history, undo stacks and project macros. | A fresh server process per test (or per test module, if too slow), each with its own persistence directory. A test-only full reset is an option only after `wgq1` gives one complete `from_session`. | new |
+| H2 | Tests read and write the developer's real autosave | `AUTOSAVE_PATH = Path(__file__).parent / ".autosave.json"`; `_autoload()` runs on import; `atexit` autosave | Two paths: (a) `tests/test_server.py` imports `server` at collection time, so the pytest process autoloads the developer's session and autosaves test state to it at exit; (b) the UI subprocess does the same. | Persistence path from an env var, set before the first `server` import (e.g. in `conftest.py` at module level) and in the UI subprocess env. It must stay in force through shutdown. | `y2zm` |
+| H3 | Fixed sleeps | `page.wait_for_timeout(500)` after every command | Slow → flaky false failures; fast → hides races. A generic "state arrived" wait is not enough: a command can emit `state` twice (`_notify_state()` at `core/interface.py:2320`, then `server.py:170`), so a stale second message can satisfy the next wait. A log wait can match the local `> line` echo. | (1) Before the first command, wait for the initial `state` message. (2) After each command, wait for that command's own visible result (the DOM change or its output line). If that is not possible, the server sends an ack that carries a client-supplied command id. | new |
+| H4 | Real MIDI port in UI tests | `_mock_midi_port` is skipped when `server` is used | Port exhaustion on macOS; fails on Linux CI without ALSA. | Fake output port, injected. | `4ar7` |
+| H5 | Alpine.js from CDN, floating major | `alpinejs@3` from jsdelivr in `index.html` | UI tests need network access; an Alpine release can change behavior with no change in the repo. | Vendor a pinned Alpine into `static/`. Needs owner OK (dependency change). | after OK |
+| H6 | Browser state carries over | `log`, `aiLog`, `commandHistory`, `layoutWidth` are kept in `localStorage` | Stale log lines from older sessions look like current output. | New browser context per test (confirm the pytest-playwright default); manual `[FRESH]` already covers it. | new |
+| H7 | Real audio device in UI tests | `server.py:134` starts `AudioEngine`, which opens `sounddevice.OutputStream` (`audio/engine.py:133`) | Startup can fail on a headless runner with no audio output. | Disable or fake the audio engine in the test server. Verify startup with no MIDI and no audio hardware. | new |
 
-Exit check for this section: `tests/test_ui.py` passes 10 times in a row in random order
-(`pytest -p random_order` or `--count` — tool choice is a new dependency, ask first).
+Exit check for this section:
+- `tests/test_ui.py` passes 10 times in a row in random order (plugin choice is a new dependency — ask first).
+- The mtime of `.autosave.json` in the repo does not change after a full `pytest` run.
 
 ## 4. Test layers
 
@@ -65,9 +67,9 @@ Test each at the cheapest layer that can see it:
 
 | Layer | Tool | Tests | Speed |
 |---|---|---|---|
-| L1 Unit | pytest | engine, patterns, commands, session round trip | ms |
-| L2 Server contract | pytest + FastAPI `TestClient` (WebSocket) | message types and fields, `/api/session`, broadcast to all clients | ms |
-| L3 UI render | Playwright, real server, fake MIDI | the DOM matches a known `state`; user flows | s |
+| L1 Unit | pytest | engine, patterns, commands, session round trip, MIDI messages on a fake port | ms |
+| L2 Server contract | pytest + FastAPI `TestClient` (WebSocket) | message types and fields, `/api/session`, broadcast to all clients, concurrency | ms |
+| L3 UI render | Playwright, real server, fake MIDI and audio | the DOM matches a known `state`; user flows | s |
 | L4 Exploratory | `TEST_PLAN.md`, manual | look and feel, timing, DAW connection | min |
 
 Rule: a UI bug gets an L3 repro. If the root cause is in kind 1, it also gets an L1/L2
@@ -84,7 +86,6 @@ Code: `onMessage` in `static/app.js:102`; `Sequencer.get_state` in `core/engine.
 
 Suspected:
 - `key_root`, `key_scale`, and `snap_enabled` are sent in `state` but the UI never reads them (no match in `app.js` or `index.html`). If the UI should show the key, that is a gap.
-- `drum_map` is sent inverted (`{note: name}`); `save` writes `{name: note}`. The UI must agree with the wire format (Frank's finding 2, `n2ek`).
 
 Scenarios:
 ```gherkin
@@ -103,6 +104,12 @@ Scenario: Undo of a key change updates the UI
   Given the key is "C major"
   When I run "key C minor" and then "undo"
   Then the state message reports key "C major"        # fails today (kxcd)
+
+Scenario Outline: Drum names stay correct
+  Given a drum pattern that uses a remapped drum name
+  When I run "<action>"
+  Then the grid shows the correct drum name for each row
+  Examples: load | drummap edit | reset | undo of a drummap edit
 ```
 
 ### 5.2 Command input and WebSocket lifecycle
@@ -122,21 +129,27 @@ Scenario: Command sent while disconnected is not silently lost
   Then either the command runs after reconnect
   Or the log shows that it was not sent
 
-Scenario: Reconnect restores the current state
-  Given a pattern "drums" exists
-  When the WebSocket closes and reopens
-  Then the grid shows "drums" with the same steps
+Scenario: Reconnect loads state that changed while disconnected
+  Given tab 1 shows pattern "drums" with a kick on step 0
+  When tab 1's WebSocket is closed
+  And a second client runs "put drums 4 kick 100"
+  And tab 1 reconnects
+  Then tab 1 shows a kick on step 4
 
 Scenario: Bad arguments show usage, not a Python error
   When I run "mute" with no arguments
   Then the log shows the usage line for "mute"
   And the log does not contain "list index out of range"    # fails today (g6c0)
 ```
+The reconnect scenario changes state through another client because the UI keeps its
+old patterns while disconnected. An unchanged grid proves nothing.
 
 ### 5.3 Multiple tabs
 
 Code: `broadcast` in `server.py:113`. Command output and state go to all clients. The
-`> line` echo is local only. `macro_save` errors go only to the sender.
+`> line` echo is local only. `macro_save` has two error paths: the built-in-name
+rejection goes only to the sender; the empty-macro error is broadcast to all clients
+(`server.py:203`).
 
 ```gherkin
 Scenario: A second tab sees changes made in the first
@@ -144,64 +157,122 @@ Scenario: A second tab sees changes made in the first
   When tab 1 runs "new beat 16 9"
   Then tab 2 shows pattern "beat" without a reload
 
+Scenario: Listener-only events reach every tab
+  Given patterns "drums" and "bass" exist and two tabs are open
+  When tab 1 runs "select bass"
+  Then "bass" is selected in tab 1 and tab 2
+
 Scenario: Output in the other tab is attributable
   Given two tabs are open
   When tab 1 runs "list"
   Then tab 2 shows the output with the command that caused it, or no output
 ```
-The second scenario needs an owner decision: should other tabs show output at all?
+The second scenario covers `60qm`: `select` reaches the UI only through the sequencer
+listener (`on_sequencer_event`). The first scenario also passes through the direct
+`broadcast` after each command, so it cannot detect a broken listener.
+The third scenario needs an owner decision: should other tabs show output at all? The
+same decision applies to both `macro_save` error paths.
 
-### 5.4 Session Save / Load buttons
+### 5.4 Session Save / Load
 
 Code: `saveSession`/`loadSession` (`app.js:602`), `GET`/`POST /api/session` (`server.py:253`).
 
-Suspected (shared with `wgq1`; Frank adds the L1 round-trip scenario):
+Suspected (shared with `wgq1`):
 - `GET /api/session` leaves out `arrangement`, `song_mode`, key, snap, and octave. `POST` resets the arrangement when the field is missing. So Save → Load through the buttons erases the arrangement.
+- `POST` does not touch key, snap, and octave. So a Save → Load into the same session can look correct even when those fields are missing from the file.
 - `POST` merges macros (it never clears them) but replaces patterns. Old project macros survive a load.
 - A malformed file (valid JSON without `bpm`) gives a 500 error. The UI then shows a JSON parse error, not the cause.
+- `get_state` sends `drum_map` inverted (`{note: name}`); `save` writes `{name: note}`. One serializer must define one shape (`wgq1`).
+- `POST /api/session` and autosave change `chat.seq` without the command lock while the playback thread reads patterns (Frank).
+
+Round trips — every path must keep every session field (`wgq1`):
+
+| Path | Layer |
+|---|---|
+| UI Save button → UI Load button | L3 |
+| `GET /api/session` → `POST /api/session` | L2 |
+| `save` command → `load` command | L1 |
+| autosave → autoload (server restart) | L1/L2 |
+| undo snapshot → restore | L1 (`kxcd`) |
 
 ```gherkin
-Scenario: Save then Load through the UI keeps the whole session
-  Given a session with patterns, tracks, an arrangement, song mode on, key "D dorian"
-  When I click Save and then load the downloaded file with Load
-  Then every session field equals the value before Save
+Scenario: Save then Load through the UI restores the saved session
+  Given a session with patterns, tracks, an arrangement, song mode on,
+    key "D dorian", snap on, and a non-default octave
+  When I click Save
+  And I change every one of those values
+  And I add a project macro "extra"
+  And I load the downloaded file with Load
+  Then every session field equals the value at Save time
+  And the macro "extra" does not exist
 
 Scenario: Loading a file without bpm shows a clear error
   When I load a JSON file that has no "bpm" field
   Then the log names the missing field
   And the current session is unchanged
+
+Scenario: Session upload during playback is safe
+  Given playback is running with a populated pattern
+  When a session is posted to /api/session
+  Then no exception is logged by the playback thread
+  And the state after the upload equals the uploaded session
 ```
+The first scenario changes the values between Save and Load so that a field missing from
+the file cannot pass by accident.
 
-### 5.5 Transport and playhead
+### 5.5 Transport, playhead, and MIDI output
 
-Code: `transport` and `playhead` messages; `scrollPlayheadIntoView`.
+Code: `transport` and `playhead` messages; `scrollPlayheadIntoView`; playback loop in
+`core/engine.py`.
 
 ```gherkin
 Scenario: Stop clears the playhead
-  Given playback is running
+  Given a 16-step pattern with notes, and playback is running
+  And a grid cell shows the playhead
   When I run "stop"
   Then no grid cell has the playhead class
 
 Scenario: Playhead follows the step sent by the server
-  Given a fake MIDI port and a 4-step pattern at 120 BPM
+  Given a fake MIDI port and a 4-step pattern with notes at 120 BPM
   When playback runs for one bar
   Then the UI showed steps 0,1,2,3 in order
+
+Scenario: Playback sends the pattern's notes to the MIDI port   # L1, 4ar7
+  Given a fake MIDI port that records messages
+  And pattern "bass" on channel 0 with note C3 velocity 100 on step 0
+  When the sequencer plays one bar and stops
+  Then the port received note_on C3, channel 0, velocity 100
+  And a matching note_off
+  And no note is left sounding after stop
 ```
-Timing accuracy is an L4 (manual) check, not an L3 assertion.
+A pattern needs notes for the playhead tests: an empty pattern renders no grid rows
+(`getGridNotes`, `app.js:793`). Timing accuracy is an L4 (manual) check.
 
-### 5.6 Views and modes (pattern / arranger / rack / synth)
+### 5.6 Views and modes
 
-Code: `mode` message sets `activeView`; mode routing in `_handle_locked` (`kc76`).
+Code: `view` command (`cmd_view`, `core/interface.py:1897`) accepts only `pattern`,
+`arranger`, `rack` and sends a `mode` message. Synth is not a view: `synth <track>` sets
+a separate context and sends `{"type": "ui", "synth_focus": …}` (`core/interface.py:1368`).
+
+Suspected:
+- `app.js` has no handler for `synth_focus` (no match in `app.js`). The UI may not show that synth context is active.
 
 ```gherkin
-Scenario Outline: Each mode command switches the view
-  When I run "<command>"
+Scenario Outline: Each view command switches the view
+  When I run "view <view>"
   Then the "<view>" view is visible
   And the other views are hidden
-  Examples: (fill in from the command registry: one row per mode)
+  Examples: pattern | arranger | rack
+
+Scenario: Synth context entry and exit
+  Given a track "lead" with an instrument
+  When I run "synth lead"
+  Then synth shorthand commands apply to "lead"
+  When I exit synth context
+  Then shorthand commands are no longer routed to the synth
 ```
 These are the characterization tests that must pass before and after the `interface.py`
-split (`kc76`).
+split (`kc76`). The L1 part checks command routing per mode; the L3 part checks the views.
 
 ### 5.7 UI-only controls
 
@@ -212,7 +283,7 @@ covers these manually. Automate one happy path per control; keep the rest manual
 ## 6. Test design rules
 
 1. One test, one behavior. The name states the behavior.
-2. No `wait_for_timeout`. Wait on a visible condition.
+2. No `wait_for_timeout`. Wait on that command's own result (H3).
 3. Each test starts from a known state (H1, H2, H6).
 4. Bug fix = failing test first, in the same PR, then the fix.
 5. Stable selectors: add `data-testid` where the CSS classes are styling-only. Add them in the same change as the test that needs them.
@@ -222,14 +293,14 @@ covers these manually. Automate one happy path per control; keep the rest manual
 
 | Issue | Risk area | Covered by | Layer |
 |---|---|---|---|
-| wgq1 | Session save/load, all paths | Frank's round-trip scenarios + §5.4 button flow | L1, L2, L3 |
+| wgq1 | Session save/load, all paths; one `drum_map` shape; session writes under the lock | §5.4 round-trip table and scenarios; Frank's L1 scenarios | L1, L2, L3 |
 | kxcd | Undo/redo completeness | Frank's design + §5.1 undo-key scenario | L1, L3 |
-| 4ar7 | MIDI output / playback loop | Fake port (H4) + §5.5 | L1, L3 |
+| 4ar7 | MIDI output / playback loop | H4 + §5.5 MIDI-port scenario (L1) + playhead scenarios (L3) | L1, L3 |
 | g6c0 | Missing/bad args | Parametrized L1 test over all registered commands + §5.2 usage scenario | L1, L3 |
-| 60qm | Private access; events still reach UI | §5.1 + §5.3 (events arrive in every tab) | L2, L3 |
-| n2ek | DRUM_MAP global | §5.1 drum_map format; drum names after load/edit/reset/undo | L1, L3 |
-| y2zm | Startup/shutdown autosave | H2 (configurable path) + restart scenario: restart restores last session | L2 |
-| kc76 | Dispatch + mode routing | §5.6 characterization outline, run before and after the split | L1, L3 |
+| 60qm | Private access; events still reach UI | §5.3 listener-only scenario | L2, L3 |
+| n2ek | DRUM_MAP global state | §5.1 drum-name outline (load, drummap edit, reset, undo) | L1, L3 |
+| y2zm | Startup/shutdown autosave | H2 + restart scenario: restart restores last session; shutdown autosaves to the configured path | L2 |
+| kc76 | Dispatch + mode routing | §5.6, run before and after the split | L1, L3 |
 | r5d5 | Coverage measures core/ and audio/ | Check: the coverage report lists `core/` and `audio/` | tooling |
 | kx39 | Type errors | `ty check` clean | tooling |
 | zp9e | Local imports | No behavior change; the existing suite must stay green | tooling |
@@ -237,7 +308,8 @@ covers these manually. Automate one happy path per control; keep the rest manual
 | jcnz | Docs location | n/a | — |
 | gq7h | Web UI bugs | §5 + §8 loop | L3 |
 
-All 14 issues are mapped. Frank to confirm.
+New harness issues (H1, H3, H6, H7, and H5 after owner OK) are blocked by `j7fa`.
+Frank confirmed that the 14 original issues are mapped.
 
 ## 8. `gq7h` triage loop
 
@@ -255,9 +327,9 @@ with a note.
 
 ## 9. Order of work
 
-1. `j7fa` + H1–H4, H6 — the harness. Nothing in §5 is trusted before this.
+1. `j7fa` + H1–H4, H6, H7 — the harness. Nothing in §5 is trusted before this.
 2. §5 characterization tests for current behavior that is correct (they protect the refactor).
-3. Phase 1 (`wgq1`, `kxcd`, `4ar7`, `g6c0`): add failing scenarios from §5.1, §5.2, §5.4 with Frank's designs.
+3. Phase 1 (`wgq1`, `kxcd`, `4ar7`, `g6c0`): add failing scenarios from §5.1, §5.2, §5.4, §5.5 with Frank's designs.
 4. `kc76`: §5.6 must be green before and after the split.
 5. `gq7h`: the §8 loop.
 
@@ -265,6 +337,6 @@ with a note.
 
 1. OK to vendor a pinned Alpine.js (H5)?
 2. OK to add a random-order / repeat plugin for the flakiness check (§3)?
-3. Should other tabs show command output (§5.3)?
-4. Should the UI show key and snap state (§5.1)?
+3. Should other tabs show command output and `macro_save` errors (§5.3)?
+4. Should the UI show key, snap, and synth context (§5.1, §5.6)?
 5. Can you list the Web UI bugs you remember? They go first in §8.
