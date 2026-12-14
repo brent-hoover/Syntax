@@ -223,7 +223,8 @@ Scenario: Loading a file without bpm shows a clear error
 Scenario: Session upload during a playback step is safe        # L2
   Given playback is running with three patterns that all have a note on step 0
   And the fake port pauses the playback thread on the first note of step 0
-  When a session with one different pattern is posted, in a background task
+  When a session is posted in a background task, with one different pattern,
+    a different BPM, different tracks, and a non-empty arrangement
   And the upload has replaced the pattern dictionary, or is waiting on the playback lock
   And the playback thread resumes
   Then both finish within a timeout (no deadlock)
