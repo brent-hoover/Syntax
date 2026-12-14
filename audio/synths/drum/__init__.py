@@ -123,18 +123,11 @@ class DrumVoice(Voice):
     }
 
     def __init__(self, note: int, velocity: int, patch: dict | None = None) -> None:
-        # Don't call super().__init__ normally — it tries to merge PARAMS
-        # with patch, but our patch is a nested kit dict, not flat params.
-        self.note = note
-        self.velocity = velocity
-        self.amplitude = velocity / 127.0
-        self.active = True
-        self._released = False
-        # Any: the kit maps drum names to slot dicts, plus "_master_volume" to a float.
+        # The patch is the whole kit: drum names map to slot dicts, and track-level
+        # params (PARAMS keys, "_master_volume") sit beside them. Any: mixed values.
         self._kit: dict[str, Any] = patch or {}
-        # Track-level params (e.g. "volume") sit in the same patch as the kit slots.
-        self._patch = {name: param.default for name, param in self.PARAMS.items()}
-        self._patch.update({k: v for k, v in self._kit.items() if not isinstance(v, dict)})
+        track_params = {k: v for k, v in self._kit.items() if k in self.PARAMS}
+        super().__init__(note, velocity, track_params)
 
         # Look up which drum sound this note maps to
         drum_name = _NOTE_TO_NAME.get(note)

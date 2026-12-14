@@ -5,6 +5,8 @@ and asserts on the output lines returned.
 """
 
 import json
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -1179,3 +1181,12 @@ class TestScaleKeyword:
         run(chat, "new bass 8 0")
         out = run(chat, "arp bass C3,E3,G3 up")
         assert any("✓" in line for line in out)
+
+
+def test_command_interface_import_does_not_load_audio_backend():
+    """The MIDI-only CLI must start on machines without PortAudio (sounddevice)."""
+    probe = "import sys, core.interface; print('sounddevice' in sys.modules)"
+    completed = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+    )
+    assert completed.stdout.strip() == "False"
