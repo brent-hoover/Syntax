@@ -118,7 +118,7 @@ Scenario Outline: Drum names stay correct
     | drummap reset                                   | 36   | kick  |
     | undo                                            | 36   | kick  |
 ```
-The `drummap reset` row is expected to fail today (suspected bug above).
+Expected to fail today: the `drummap reset` row (suspected bug above) and the `undo` row (`_restore` ignores the drum map, `core/interface.py:198`; `kxcd`).
 
 ### 5.2 Command input and WebSocket lifecycle
 
@@ -224,9 +224,11 @@ Scenario: Session upload during a playback step is safe        # L2
   Given playback is running with three patterns that all have a note on step 0
   And the fake port pauses the playback thread on the first note of step 0
   When a session with one different pattern is posted, in a background task
-  And the upload reaches its write, or blocks on a lock
+  And the upload has replaced the pattern dictionary, or is waiting on the playback lock
   And the playback thread resumes
   Then both finish within a timeout (no deadlock)
+  And the POST returns success
+  And the session equals the uploaded one, including BPM, tracks, and arrangement
   And step 0 sent all three old notes
   And later steps play only the new pattern
   And no exception is logged by the playback thread
