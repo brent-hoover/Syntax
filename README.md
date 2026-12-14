@@ -52,7 +52,7 @@ Then in Reason (or any DAW), set a MIDI input to **"Chat Sequencer"**.
 
 ## Architecture
 
-The `ChatInterface.handle(line)` method is the command dispatcher shared by both CLI and web UI. It returns `(continue_flag, output_lines)` so callers can capture output.
+The `CommandInterface.handle(line)` method (`core/interface.py`) is the command dispatcher shared by both CLI and web UI. It returns `(continue_flag, output_lines)` so callers can capture output.
 
 The web UI (`server.py`) uses FastAPI with WebSockets to push real-time state to the browser:
 - Pattern grid visualization with live playhead

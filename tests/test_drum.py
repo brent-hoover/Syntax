@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from typing import Any
 from unittest.mock import MagicMock
 from unittest.mock import patch as mock_patch
 
@@ -474,6 +475,21 @@ class TestSampleEngine:
 
 
 class TestDrumVoice:
+    def test_p_returns_track_level_volume_from_patch(self):
+        from audio.synths.drum import DEFAULT_808_KIT, DrumVoice
+
+        # Any: a drum patch mixes kit slots (dicts) with track-level params (floats).
+        kit: dict[str, Any] = copy.deepcopy(DEFAULT_808_KIT)
+        kit["volume"] = 0.4
+        voice = DrumVoice(note=36, velocity=100, patch=kit)
+        assert voice.p("volume") == pytest.approx(0.4)
+
+    def test_p_defaults_track_level_volume(self):
+        from audio.synths.drum import DEFAULT_808_KIT, DrumVoice
+
+        voice = DrumVoice(note=36, velocity=100, patch=copy.deepcopy(DEFAULT_808_KIT))
+        assert voice.p("volume") == DrumVoice.PARAMS["volume"].default
+
     def test_render_shape(self):
         from audio.synths.drum import DEFAULT_808_KIT, DrumVoice
 

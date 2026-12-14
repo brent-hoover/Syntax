@@ -132,6 +132,9 @@ class DrumVoice(Voice):
         self._released = False
         # Any: the kit maps drum names to slot dicts, plus "_master_volume" to a float.
         self._kit: dict[str, Any] = patch or {}
+        # Track-level params (e.g. "volume") sit in the same patch as the kit slots.
+        self._patch = {name: param.default for name, param in self.PARAMS.items()}
+        self._patch.update({k: v for k, v in self._kit.items() if not isinstance(v, dict)})
 
         # Look up which drum sound this note maps to
         drum_name = _NOTE_TO_NAME.get(note)
