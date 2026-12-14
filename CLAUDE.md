@@ -69,6 +69,13 @@ Dependencies managed via npm. `npm install` to set up.
 
 On macOS/Linux, a virtual MIDI port named "Chat Sequencer" is created automatically. Point your DAW's MIDI input to it.
 
+## Testing
+
+```bash
+uv run playwright install chromium   # one-time: browser for tests/test_ui.py
+uv run pytest                        # all tests, with coverage for core/, audio/, server, ai
+```
+
 ## Architecture
 
 ### Package structure
