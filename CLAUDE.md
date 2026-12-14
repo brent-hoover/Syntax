@@ -94,7 +94,7 @@ audio/
     subtr.py        — SubtractiveVoice (oscillator → biquad filter → amp envelope)
     sampler.py      — SamplerVoice (audio file playback with pitch shifting)
 
-sequencer.py        — shim: re-exports core.* + ChatInterface alias + CLI entry
+sequencer.py        — CLI entry point (runs CommandInterface in the terminal)
 server.py           — FastAPI + WebSocket + AudioEngine startup/shutdown
 desktop.py          — pywebview wrapper
 ai.py               — ChatInterface class (AI via Claude API, tool-use)
@@ -106,11 +106,11 @@ ai.py               — ChatInterface class (AI via Claude API, tool-use)
 - **`Track`** — Named output bus. Has `output` ("midi"|"audio"|"both"), `instrument` (voice name), and `patch` (current param values). Created with `mktrack <name> [output]`.
 - When a pattern fires, `_fire_notes` routes each note via the pattern's assigned track: MIDI goes to the port, audio goes to `AudioEngine.note_on()` with a copy of the track's `patch`.
 
-### Core (`sequencer.py`)
+### Core (`core/`)
 
 - **`Pattern`** — A named step sequence on a single MIDI channel. Steps hold `(note, velocity, gate_steps)` tuples. Serializable to/from dict for JSON save/load.
 - **`Sequencer`** — The playback engine. Opens a virtual MIDI port via `mido`, runs a timing thread that fires note_on/note_off messages. Has an event callback system (`add_listener`/`_notify`) for real-time state pushes and `get_state()` for snapshots.
-- **`ChatInterface`** — Alias for `CommandInterface`. `handle(line)` returns `tuple[bool, list[str]]` (continue flag + output lines). Both CLI and web UI share this.
+- **`CommandInterface`** (`core/interface.py`) — Command dispatcher. `handle(line)` returns `tuple[bool, list[str]]` (continue flag + output lines). Both CLI and web UI share this.
 
 ### Web UI (`server.py` + `static/`)
 

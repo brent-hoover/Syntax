@@ -8,7 +8,7 @@ import time
 import uvicorn
 import webview
 
-from sequencer import configure_logging
+from core.helpers import configure_logging
 
 logger = logging.getLogger(__name__)
 

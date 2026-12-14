@@ -35,10 +35,10 @@ def subtr():
 @pytest.fixture()
 def sequencer():
     """A minimal Sequencer with mocked MIDI port for synth dispatcher tests."""
-    from sequencer import ChatInterface
+    from core.interface import CommandInterface
 
     with patch("mido.open_output", return_value=MagicMock()):
-        ci = ChatInterface()
+        ci = CommandInterface()
     return ci
 
 
@@ -271,9 +271,9 @@ class TestSynthDispatcher:
     """Tests for @<track> commands via the command interface."""
 
     def _make_chat(self):
-        from sequencer import ChatInterface
+        from core.interface import CommandInterface
         # autouse _mock_midi_port fixture in conftest already patches mido.open_output
-        return ChatInterface()
+        return CommandInterface()
 
     def _setup_track(self, ci, track_name: str = "bass", instrument: str = "sine"):
         """Create a track with a given instrument via commands."""
@@ -379,8 +379,8 @@ class TestViewCommand:
     """Tests for the view command and modal routing."""
 
     def _make_chat(self):
-        from sequencer import ChatInterface
-        return ChatInterface()
+        from core.interface import CommandInterface
+        return CommandInterface()
 
     def _setup_track(self, ci, track_name: str = "bass", instrument: str = "sine"):
         ci.handle(f"mktrack {track_name} audio")

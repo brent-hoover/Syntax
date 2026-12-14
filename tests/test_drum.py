@@ -434,10 +434,10 @@ class TestDrumRegistration:
 class TestKitCommands:
     @pytest.fixture()
     def chat(self):
-        from sequencer import ChatInterface
+        from core.interface import CommandInterface
 
         with mock_patch("mido.open_output", return_value=MagicMock()):
-            ci = ChatInterface()
+            ci = CommandInterface()
         ci.handle("mktrack drums audio")
         ci.handle("instrument drums drum")
         return ci
@@ -485,10 +485,10 @@ class TestKitCommands:
 
 class TestDrumInstrumentAssignment:
     def test_instrument_drum_populates_kit(self):
-        from sequencer import ChatInterface
+        from core.interface import CommandInterface
 
         with mock_patch("mido.open_output", return_value=MagicMock()):
-            ci = ChatInterface()
+            ci = CommandInterface()
         ci.handle("mktrack drums audio")
         ci.handle("instrument drums drum")
         kit = ci.seq.tracks["drums"].patch
@@ -499,10 +499,10 @@ class TestDrumInstrumentAssignment:
 
     def test_instrument_drum_preserves_existing_kit(self):
         """If patch already has kit data, don't overwrite."""
-        from sequencer import ChatInterface
+        from core.interface import CommandInterface
 
         with mock_patch("mido.open_output", return_value=MagicMock()):
-            ci = ChatInterface()
+            ci = CommandInterface()
         ci.handle("mktrack drums audio")
         ci.handle("instrument drums drum")
         ci.seq.tracks["drums"].patch["kick"]["decay"] = 0.99
@@ -511,10 +511,10 @@ class TestDrumInstrumentAssignment:
         assert ci.seq.tracks["drums"].patch["kick"]["decay"] == pytest.approx(0.99)
 
     def test_instrument_non_drum_does_not_populate_kit(self):
-        from sequencer import ChatInterface
+        from core.interface import CommandInterface
 
         with mock_patch("mido.open_output", return_value=MagicMock()):
-            ci = ChatInterface()
+            ci = CommandInterface()
         ci.handle("mktrack bass audio")
         ci.handle("instrument bass sine")
         patch = ci.seq.tracks["bass"].patch

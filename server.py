@@ -11,16 +11,10 @@ from fastapi.staticfiles import StaticFiles
 
 from ai import AIRequest, handle_ai_request
 from audio.engine import AudioEngine
-from sequencer import (
-    _GM_DRUM_DEFAULTS,
-    DRUM_MAP,
-    ChatInterface,
-    Macro,
-    Pattern,
-    _command_registry,
-    configure_logging,
-    remap_drum_notes,
-)
+from core.constants import _GM_DRUM_DEFAULTS, DRUM_MAP
+from core.helpers import configure_logging
+from core.interface import CommandInterface, Macro, _command_registry
+from core.pattern import Pattern, remap_drum_notes
 
 configure_logging("INFO")
 logger = logging.getLogger(__name__)
@@ -28,7 +22,7 @@ logger = logging.getLogger(__name__)
 AUTOSAVE_PATH = Path(__file__).parent / ".autosave.json"
 
 app = FastAPI()
-chat = ChatInterface()
+chat = CommandInterface()
 audio_engine = AudioEngine()
 chat.seq.audio = audio_engine
 
@@ -268,7 +262,6 @@ async def get_session():
 async def load_session(req: dict):
     """Load a session from uploaded JSON."""
     from core.tracks import Track
-    from sequencer import Pattern
 
     chat.seq.bpm = req["bpm"]
     chat.seq.steps_per_beat = req.get("steps_per_beat", 4)
