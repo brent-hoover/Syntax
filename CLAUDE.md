@@ -44,7 +44,7 @@ uv run uvicorn server:app --reload
 uv run python sequencer.py
 ```
 
-Dependencies managed via uv (Python >=3.13). `uv sync` to install.
+Dependencies managed via uv (Python >=3.13; `.python-version` pins 3.15). `uv sync` to install.
 
 ## Linting
 
@@ -52,6 +52,7 @@ Dependencies managed via uv (Python >=3.13). `uv sync` to install.
 uv run ruff check .        # lint
 uv run ruff check --fix .  # auto-fix
 uv run ruff format .       # format
+uv run ty check            # type check
 ```
 
 Rules: E, F, W, I (isort), UP (pyupgrade), B (bugbear), SIM. Line length 100.
