@@ -43,7 +43,7 @@ Each one makes test results untrustworthy, which feeds the "fixes don't converge
 | # | Problem | Evidence | Effect | Fix | kata |
 |---|---|---|---|---|---|
 | H1 | One server for the whole UI test session | `server` fixture is `scope="session"` | State leaks between tests: BPM, key, snap, arrangement, drum map, undo history, project macros. `reset` does not help: it keeps BPM, key, snap, arrangement and drum map (`cmd_reset`, `core/interface.py:1908`), and it is mode-routed, so in rack/synth mode it can reset synth parameters instead. `POST /api/session` keeps history, undo stacks and project macros. | A fresh server process per test, each with its own persistence directory. Process reuse is allowed only after a complete function-scoped reset exists (earliest: after `wgq1` gives one complete `from_session`). Per-module reuse is not enough: all UI tests are in one module. | `n6s4` |
-| H2 | Tests read and write the developer's real files | `AUTOSAVE_PATH = Path(__file__).parent / ".autosave.json"`; `_autoload()` runs on import; `atexit` autosave. `SETTINGS_FILE` (`settings.json`, tracked in git) is written by commands such as `octave` (`_save_settings`, `core/helpers.py:34`). | Two paths: (a) `tests/test_server.py` imports `server` at collection time, so the pytest process autoloads the developer's session and autosaves test state to it at exit; (b) the UI subprocess does the same. Both can also change `settings.json`, and later servers read it back. | Autosave and settings paths from env vars, set before the first `server` import (e.g. in `conftest.py` at module level) and in the UI subprocess env. They must stay in force through shutdown. | `y2zm` |
+| H2 | Tests read and write the developer's real files | `AUTOSAVE_PATH = Path(__file__).parent / ".autosave.json"`; `_autoload()` runs on import; `atexit` autosave. `SETTINGS_FILE` (`settings.json`, tracked in git) is written by commands such as `octave` (`_save_settings`, `core/helpers.py:34`). | Two paths: (a) `tests/test_server.py` imports `server` at collection time, so the pytest process autoloads the developer's session and autosaves test state to it at exit; (b) the UI subprocess does the same. Both can also change `settings.json`, and later servers read it back. | Autosave and settings paths from env vars, set before the first `server` import (e.g. in `conftest.py` at module level) and in the UI subprocess env. They must stay in force through shutdown. Each test starts from a settings file with the same baseline as the tracked one (`octave_offset: -1`); existing transpose tests depend on it. | `y2zm` |
 | H3 | Fixed sleeps | `page.wait_for_timeout(500)` after every command | Slow → flaky false failures; fast → hides races. A generic "state arrived" wait is not enough: a command can emit `state` twice (`_notify_state()` at `core/interface.py:2320`, then `server.py:170`), so a stale second message can satisfy the next wait. A log wait can match the local `> line` echo. | (1) Before the first command, wait for the initial `state` message. (2) After each command, wait for that command's own visible result (the DOM change or its output line). If that is not possible, the server sends an ack that carries a client-supplied command id. | `4whe` |
 | H4 | Real MIDI port in tests | `_mock_midi_port` is skipped when `server` is used. `tests/test_server.py` imports `server` at collection time, which builds a `Sequencer` and opens a real port before any autouse fixture runs. | Port exhaustion on macOS; fails on Linux CI without ALSA, even at collection. | Fake output port, injected before the first `server` import in the pytest process and in the UI subprocess. | `4ar7` |
 | H5 | Alpine.js from CDN, floating major | `alpinejs@3` from jsdelivr in `index.html` | UI tests need network access; an Alpine release can change behavior with no change in the repo. | Vendor a pinned Alpine into `static/`. Needs owner OK (dependency change). | after OK |
@@ -86,6 +86,7 @@ Code: `onMessage` in `static/app.js:102`; `Sequencer.get_state` in `core/engine.
 
 Suspected:
 - `key_root`, `key_scale`, and `snap_enabled` are sent in `state` but the UI never reads them (no match in `app.js` or `index.html`). If the UI should show the key, that is a gap.
+- `drummap reset` restores `DRUM_MAP` but returns before it remaps the notes already in patterns (`core/interface.py:1633`). Existing hits keep the old note. Other paths call `remap_drum_notes`.
 
 Scenarios:
 ```gherkin
@@ -111,12 +112,13 @@ Scenario Outline: Drum names stay correct
   When I run "<action>"
   Then the "drums" grid row for note <note> exists and shows "<label>"
   Examples:
-    | action                      | note | label |
-    | save, then load the file    | 35   | kick  |
-    | drummap kick 36             | 36   | kick  |
-    | drummap reset               | 36   | kick  |
-    | undo                        | 36   | kick  |
+    | action                                          | note | label |
+    | save; drummap kick 36 (row moves); load file    | 35   | kick  |
+    | drummap kick 36                                 | 36   | kick  |
+    | drummap reset                                   | 36   | kick  |
+    | undo                                            | 36   | kick  |
 ```
+The `drummap reset` row is expected to fail today (suspected bug above).
 
 ### 5.2 Command input and WebSocket lifecycle
 
@@ -219,13 +221,15 @@ Scenario: Loading a file without bpm shows a clear error
   And the current session is unchanged
 
 Scenario: Session upload during a playback step is safe        # L2
-  Given playback is running with a populated pattern
-  And the test pauses the playback thread inside pattern iteration (a hook in the fake port)
-  When a session is posted to /api/session
+  Given playback is running with three patterns that all have a note on step 0
+  And the fake port pauses the playback thread on the first note of step 0
+  When a session with one different pattern is posted, in a background task
+  And the upload reaches its write, or blocks on a lock
   And the playback thread resumes
-  Then no exception is logged by the playback thread
-  And each step plays either the whole old session or the whole new one
-  And the state after the upload equals the uploaded session
+  Then both finish within a timeout (no deadlock)
+  And step 0 sent all three old notes
+  And later steps play only the new pattern
+  And no exception is logged by the playback thread
 ```
 The first scenario changes the values between Save and Load so that a field missing from
 the file cannot pass by accident.
