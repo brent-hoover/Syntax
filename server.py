@@ -11,10 +11,12 @@ from fastapi.staticfiles import StaticFiles
 
 from ai import AIRequest, handle_ai_request
 from audio.engine import AudioEngine
+from core.arrangement import Arrangement
 from core.constants import _GM_DRUM_DEFAULTS, DRUM_MAP
 from core.helpers import configure_logging
 from core.interface import CommandInterface, Macro, _command_registry
 from core.pattern import Pattern, remap_drum_notes
+from core.tracks import Track
 
 configure_logging("INFO")
 logger = logging.getLogger(__name__)
@@ -76,13 +78,9 @@ def _autoload():
             chat._history = [tuple(h) for h in data["history"]]
             chat._next_id = data.get("next_id", 1)
         if "tracks" in data:
-            from core.tracks import Track
-
             for name, track_dict in data["tracks"].items():
                 chat.seq.tracks[name] = Track.from_dict(track_dict)
         if "arrangement" in data:
-            from core.arrangement import Arrangement
-
             chat.seq.arrangement = Arrangement.from_dict(data["arrangement"])
         if "song_mode" in data:
             chat.seq.song_mode = data["song_mode"]
@@ -263,7 +261,6 @@ async def get_session():
 @app.post("/api/session")
 async def load_session(req: dict):
     """Load a session from uploaded JSON."""
-    from core.tracks import Track
 
     chat.seq.bpm = req["bpm"]
     chat.seq.steps_per_beat = req.get("steps_per_beat", 4)
@@ -284,12 +281,8 @@ async def load_session(req: dict):
         for name, tdata in req["tracks"].items():
             chat.seq.tracks[name] = Track.from_dict(tdata)
     if "arrangement" in req:
-        from core.arrangement import Arrangement
-
         chat.seq.arrangement = Arrangement.from_dict(req["arrangement"])
     else:
-        from core.arrangement import Arrangement
-
         chat.seq.arrangement = Arrangement()
     chat.seq.song_mode = req.get("song_mode", False)
     chat.seq.sync_audio()
