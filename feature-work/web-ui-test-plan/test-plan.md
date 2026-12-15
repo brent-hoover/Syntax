@@ -1,13 +1,15 @@
 # py-chat-midi — Test Plan (Web UI focus)
 
 Owner: Darryl (QA). Risk input and kata coverage check: Frank.
-Status: draft for review. Date: 2026-12-14.
+Status: owner decisions recorded (§10). Date: 2026-12-14.
+Line numbers refer to commit `2827285`.
 
 ## 1. Purpose
 
 The owner reports the Web UI is "very buggy" and fixes do not converge. Fixes that do not
 converge usually mean that no test reproduces the bug before the fix, and no test keeps
-it fixed after. This plan defines:
+it fixed after. The owner says that the bugs were mostly the UI not showing the current
+state correctly, so state display (§5.1) comes first. This plan defines:
 
 1. A reliable UI test harness (today it is not reliable; see §3).
 2. Which layer tests each risk, so most behavior is tested below the browser.
@@ -46,12 +48,12 @@ Each one makes test results untrustworthy, which feeds the "fixes don't converge
 | H2 | Tests read and write the developer's real files | `AUTOSAVE_PATH = Path(__file__).parent / ".autosave.json"`; `_autoload()` runs on import; `atexit` autosave. `SETTINGS_FILE` (`settings.json`, tracked in git) is written by commands such as `octave` (`_save_settings`, `core/helpers.py:34`). | Two paths: (a) `tests/test_server.py` imports `server` at collection time, so the pytest process autoloads the developer's session and autosaves test state to it at exit; (b) the UI subprocess does the same. Both can also change `settings.json`, and later servers read it back. | Autosave and settings paths from env vars, set before the first `server` import (e.g. in `conftest.py` at module level) and in the UI subprocess env. They must stay in force through shutdown. Each test starts from a settings file with the same baseline as the tracked one (`octave_offset: -1`); existing transpose tests depend on it. | `y2zm` |
 | H3 | Fixed sleeps | `page.wait_for_timeout(500)` after every command | Slow → flaky false failures; fast → hides races. A generic "state arrived" wait is not enough: a command can emit `state` twice (`_notify_state()` at `core/interface.py:2320`, then `server.py:170`), so a stale second message can satisfy the next wait. A log wait can match the local `> line` echo. | (1) Before the first command, wait for the initial `state` message. (2) After each command, wait for that command's own visible result (the DOM change or its output line). If that is not possible, the server sends an ack that carries a client-supplied command id. | `4whe` |
 | H4 | Real MIDI port in tests | `_mock_midi_port` is skipped when `server` is used. `tests/test_server.py` imports `server` at collection time, which builds a `Sequencer` and opens a real port before any autouse fixture runs. | Port exhaustion on macOS; fails on Linux CI without ALSA, even at collection. | Fake output port, injected before the first `server` import in the pytest process and in the UI subprocess. | `4ar7` |
-| H5 | Alpine.js from CDN, floating major | `alpinejs@3` from jsdelivr in `index.html` | UI tests need network access; an Alpine release can change behavior with no change in the repo. | Vendor a pinned Alpine into `static/`. Needs owner OK (dependency change). | after OK |
+| H5 | Alpine.js from CDN, floating major | `alpinejs@3` from jsdelivr in `index.html` | UI tests need network access; an Alpine release can change behavior with no change in the repo. | Vendor a pinned Alpine into `static/` (owner approved). | `z9vm` |
 | H6 | Browser state carries over | `log`, `aiLog`, `commandHistory`, `layoutWidth` are kept in `localStorage` | Stale log lines from older sessions look like current output. | New browser context per test (confirm the pytest-playwright default); manual `[FRESH]` already covers it. | `amax` |
 | H7 | Real audio device in UI tests | `server.py:134` starts `AudioEngine`, which opens `sounddevice.OutputStream` (`audio/engine.py:133`) | Startup can fail on a headless runner with no audio output. | Disable or fake the audio engine in the test server. Verify startup with no MIDI and no audio hardware. | `fsp3` |
 
 Exit check for this section:
-- `tests/test_ui.py` passes 10 times in a row in random order (plugin choice is a new dependency — ask first).
+- `tests/test_ui.py` passes 10 times in a row in random order (`pytest-random-order`, `p1nh`).
 - The mtimes of `.autosave.json` and `settings.json` in the repo do not change after a full `pytest` run.
 
 ## 4. Test layers
@@ -77,19 +79,55 @@ test, and the fix lands there.
 
 ## 5. Web UI risk areas
 
-"Suspected" items come from reading the code. They are not reproduced yet. Each one
-becomes a `gq7h` child issue only after a browser repro (§8).
+"Reproduced" items were seen in Chromium on `develop` at `ec22da2`, with MIDI and audio
+faked. "Suspected" items come from reading the code. Each one becomes a bug issue
+related to `gq7h` only after a browser repro (§8).
 
-### 5.1 State sync (server → UI)
+### 5.1 State sync (server → UI) — first priority
 
 Code: `onMessage` in `static/app.js:102`; `Sequencer.get_state` in `core/engine.py:349`.
 
+Rule to test: a new tab, a reload, and a reconnect show the same state as a tab that was
+open the whole time. A new connection receives only `get_state`, so state that is sent only
+as a one-time event is lost.
+
+Reproduced:
+- The selected pattern and the view are lost on reload. A new tab also selects the first pattern (`x9g1`).
+- `reset` in rack view sets the server mode to pattern, but the UI stays on rack (`attv`).
+- The key is not shown after `key C minor` (`r07p`).
+
 Suspected:
-- `key_root`, `key_scale`, and `snap_enabled` are sent in `state` but the UI never reads them (no match in `app.js` or `index.html`). If the UI should show the key, that is a gap.
+- Rack focus and synth focus are also one-time events, so they are lost in the same way (`x9g1`).
+- `snap_enabled` is sent in `state`, but the UI never reads it (`r07p`).
 - `drummap reset` restores `DRUM_MAP` but returns before it remaps the notes already in patterns (`core/interface.py:1633`). Existing hits keep the old note. Other paths call `remap_drum_notes`.
 
 Scenarios:
 ```gherkin
+Scenario Outline: A new connection shows the current state      # bpm and mute rows should pass today; the rest fail (x9g1, r07p)
+  Given patterns "drums" and "bass" and an instrument track "lead"
+  And tab 1 ran "<command>" and shows <state>
+  When <connection>
+  Then that tab also shows <state>
+  Examples: each state with each connection
+    | command       | state                       |
+    | select bass   | "bass" selected             |
+    | view arranger | the arranger view           |
+    | select lead   | the rack view, "lead" focus |
+    | synth lead    | synth context "lead"        |
+    | key C minor   | key "C minor"               |
+    | bpm 140       | BPM 140                     |
+    | mute bass     | "bass" muted                |
+  Connections: tab 1 reloads | tab 2 opens | tab 1 reconnects after a second client ran the command
+
+Scenario: Reset returns the UI to the pattern view              # fails today (attv)
+  Given the UI shows the rack view
+  When I run "reset"
+  Then the pattern view is visible and no patterns are shown
+
+Scenario: Key and snap are visible                              # fails today (r07p)
+  When I run "key C minor" and turn snap on
+  Then the UI shows key "C minor" and snap on, outside the log
+
 Scenario: Every state field the server sends is rendered or deliberately ignored
   Given the server sends a state message with every field from get_state
   Then a contract test lists the fields the UI consumes
@@ -105,6 +143,7 @@ Scenario: Undo of a key change updates the UI
   Given the key is "C major"
   When I run "key C minor" and then "undo"
   Then the state message reports key "C major"        # fails today (kxcd)
+  And the UI shows key "C major"                      # needs r07p
 
 Scenario Outline: Drum names stay correct
   Given drum pattern "drums" with a note on row "kick"
@@ -171,16 +210,21 @@ Scenario: Listener-only events reach every tab
   When tab 1 runs "select bass"
   Then "bass" is selected in tab 1 and tab 2
 
-Scenario: Output in the other tab is attributable
-  Given two tabs are open
+Scenario: Command output appears in every tab
+  Given pattern "drums" exists and two tabs are open
   When tab 1 runs "list"
-  Then tab 2 shows the output with the command that caused it, or no output
+  Then the logs of tab 1 and tab 2 show the "list" output
+
+Scenario Outline: Macro save errors appear in every tab
+  Given two tabs are open
+  When tab 1 saves <macro>
+  Then the logs of tab 1 and tab 2 show the error
+  Examples: a macro named "play" (fails today, dyr7) | a macro with no commands
 ```
 The second scenario covers `60qm`: `select` reaches the UI only through the sequencer
 listener (`on_sequencer_event`). The first scenario also passes through the direct
 `broadcast` after each command, so it cannot detect a broken listener.
-The third scenario needs an owner decision: should other tabs show output at all? The
-same decision applies to both `macro_save` error paths.
+The owner decided that other tabs show command output.
 
 ### 5.4 Session Save / Load
 
@@ -279,7 +323,7 @@ Code: `view` command (`cmd_view`, `core/interface.py:1897`) accepts only `patter
 a separate context and sends `{"type": "ui", "synth_focus": …}` (`core/interface.py:1368`).
 
 Suspected:
-- `app.js` has no handler for `synth_focus` (no match in `app.js`). The UI may not show that synth context is active.
+- `app.js` has no handler for `synth_focus` (no match in `app.js`), so the UI does not show that synth context is active. The owner wants it shown (`r07p`).
 
 ```gherkin
 Scenario Outline: Each view command switches the view
@@ -292,10 +336,12 @@ Scenario: Synth context entry and exit
   Given a track "lead" with an instrument
   When I run "synth lead"
   Then synth shorthand commands apply to "lead"
+  And the UI shows synth context "lead"               # fails today (r07p)
   When I exit synth context
   Then shorthand commands are no longer routed to the synth
+  And the UI shows no synth context
 ```
-These are the characterization tests that must pass before and after the `interface.py`
+Apart from the steps marked "fails today", these are the characterization tests that must pass before and after the `interface.py`
 split (`kc76`). The L1 part checks command routing per mode; the L3 part checks the views.
 
 ### 5.7 UI-only controls
@@ -332,7 +378,9 @@ covers these manually. Automate one happy path per control; keep the rest manual
 | jcnz | Docs location | n/a | — |
 | gq7h | Web UI bugs | §5 + §8 loop | L3 |
 
-Harness issues `n6s4` (H1), `4whe` (H3), `amax` (H6), `fsp3` (H7) are owned by Deborah and blocked by `j7fa`. H5 gets an issue after owner OK.
+Harness issues `n6s4` (H1), `4whe` (H3), `amax` (H6), `fsp3` (H7), `z9vm` (H5) and `p1nh` (random order)
+are owned by Deborah.
+Web UI issues from this plan: `x9g1`, `attv`, `r07p` (§5.1), `dyr7` (§5.3).
 Frank confirmed that the 14 original issues are mapped.
 
 ## 8. `gq7h` triage loop
@@ -340,27 +388,27 @@ Frank confirmed that the 14 original issues are mapped.
 For each Web UI bug:
 
 1. Reproduce it in a browser (L4) from a `[FRESH]` start. Write down the exact commands.
-2. File a child issue of `gq7h`: steps, expected, actual, screenshot.
+2. File an issue related to `gq7h`: steps, expected, actual, screenshot.
 3. Write a failing Playwright test (L3) named after the behavior.
 4. Find the layer of the root cause (§4). If it is server-side, add a failing L1/L2 test.
 5. Fix. All tests pass. Roborev passes.
 6. Close the issue with a link to the test.
 
-Start with the "Suspected" items in §5. Each one is either confirmed and filed, or dropped
+Start with the §5.1 state display items, then the other "Suspected" items in §5. Each one is either confirmed and filed, or dropped
 with a note.
 
 ## 9. Order of work
 
-1. `j7fa` + H1–H4, H6, H7 — the harness. Nothing in §5 is trusted before this.
+1. `j7fa` (done) + H1–H7 — the harness. Nothing in §5 is trusted before this.
 2. §5 characterization tests for current behavior that is correct (they protect the refactor).
 3. Phase 1 (`wgq1`, `kxcd`, `4ar7`, `g6c0`): add failing scenarios from §5.1, §5.2, §5.4, §5.5 with Frank's designs.
 4. `kc76`: §5.6 must be green before and after the split.
-5. `gq7h`: the §8 loop.
+5. `gq7h`: the §8 loop, state display (§5.1) first.
 
-## 10. Open questions for the owner
+## 10. Owner decisions (2026-12-14)
 
-1. OK to vendor a pinned Alpine.js (H5)?
-2. OK to add a random-order / repeat plugin for the flakiness check (§3)?
-3. Should other tabs show command output and `macro_save` errors (§5.3)?
-4. Should the UI show key, snap, and synth context (§5.1, §5.6)?
-5. Can you list the Web UI bugs you remember? They go first in §8.
+1. Vendor a pinned Alpine.js: yes (`z9vm`).
+2. Add a random-order plugin: yes (`p1nh`).
+3. Other tabs show command output and `macro_save` errors: yes (§5.3, `dyr7`).
+4. The UI shows key, snap, and synth context: yes (§5.1, §5.6, `r07p`).
+5. Remembered bugs: mostly the UI not showing the current state correctly. §5.1 goes first.
