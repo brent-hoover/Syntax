@@ -280,14 +280,16 @@ Scenario: Undo removes only the last note added to a step       # L1, fails toda
 
 Scenario: Swapped drum notes survive save and load              # L1, fails today (wgq1)
   Given "drummap kick 40" and "drummap snare 36" were run
-  And pattern "drums" has a kick on step 0 and a snare on step 4
+  And pattern "drums" (channel 9: "new drums 16 9") has a kick on step 0 (note 40)
+    and a snare on step 4 (note 36)
   When I save, run "reset" and "drummap reset", and load the file
   Then step 0 has only note 40, labeled "kick"
   And step 4 has only note 36, labeled "snare"
 
 Scenario: A failed load command changes nothing                 # L1, fails today (wgq1)
   Given a session with pattern "drums"
-  When I run "load" on a file that fails during the restore
+  When I run "load" on a JSON file that has "bpm" but a pattern without "steps",
+    so the load fails after the old patterns are cleared
   Then the log shows an error
   And the session equals the session before the command
 
