@@ -104,11 +104,12 @@ Suspected:
 Scenarios:
 ```gherkin
 Scenario Outline: A new connection shows the current state      # bpm and mute rows should pass today; the rest fail (x9g1, r07p)
-  Given patterns "drums" and "bass" and an instrument track "lead"
-  And tab 1 ran "<command>" and shows <state>
+  Given patterns "drums" (selected) and "bass" (not muted), and an instrument track "lead"
+  And the pattern view, no synth context, key "C major", BPM 120
+  And tab 1 ran "<command>" once and shows <state>
   When <connection>
   Then that tab also shows <state>
-  Examples: each state with each connection
+  Examples: each state with each connection (tab 1 reloads | tab 2 opens)
     | command       | state                       |
     | select bass   | "bass" selected             |
     | view arranger | the arranger view           |
@@ -117,12 +118,21 @@ Scenario Outline: A new connection shows the current state      # bpm and mute r
     | key C minor   | key "C minor"               |
     | bpm 140       | BPM 140                     |
     | mute bass     | "bass" muted                |
-  Connections: tab 1 reloads | tab 2 opens | tab 1 reconnects after a second client ran the command
+
+Scenario Outline: A reconnect shows state that changed while disconnected
+  Given the same start state as above, and tab 1 does not show <state>
+  When tab 1's WebSocket is closed
+  And a second client runs "<command>" once
+  And tab 1 reconnects
+  Then tab 1 shows <state>
+  Examples: the same command and state rows as above
 
 Scenario: Reset returns the UI to the pattern view              # fails today (attv)
-  Given the UI shows the rack view
+  Given pattern "drums" exists, with no synth context
+  And I ran "view rack", and no track is focused
   When I run "reset"
   Then the pattern view is visible and no patterns are shown
+  # With a focused track, "reset" resets synth parameters instead. That is by design.
 
 Scenario: Key and snap are visible                              # fails today (r07p)
   When I run "key C minor" and turn snap on
