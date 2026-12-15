@@ -129,7 +129,7 @@ Scenario Outline: A reconnect shows state that changed while disconnected
 
 Scenario: Reset returns the UI to the pattern view              # fails today (attv)
   Given pattern "drums" exists, with no synth context
-  And I ran "view rack", and no track is focused
+  And I ran "view rack", the rack view is visible, and no track is focused
   When I run "reset"
   Then the pattern view is visible and no patterns are shown
   # With a focused track, "reset" resets synth parameters instead. That is by design.
