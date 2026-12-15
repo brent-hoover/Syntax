@@ -165,9 +165,9 @@ Scenario Outline: Drum names stay correct
     | save; drummap kick 36 (row moves); load file    | 35   | kick  |
     | drummap kick 36                                 | 36   | kick  |
     | drummap reset                                   | 36   | kick  |
-    | undo                                            | 36   | kick  |
 ```
-Expected to fail today: the `drummap reset` row (suspected bug above) and the `undo` row (`_restore` ignores the drum map, `core/interface.py:198`; `kxcd`).
+Expected to fail today: the `drummap reset` row (suspected bug above).
+On hold: undo after `drummap` (§10). Today `_restore` ignores the drum map (`core/interface.py:198`; `kxcd`).
 
 ### 5.2 Command input and WebSocket lifecycle
 
@@ -248,6 +248,11 @@ Suspected (shared with `wgq1`):
 - `get_state` sends `drum_map` inverted (`{note: name}`); `save` writes `{name: note}`. One serializer must define one shape (`wgq1`).
 - `POST /api/session` clears and refills `chat.seq.patterns` without any lock, while the playback thread reads patterns (Frank). The command lock alone would not fix it: the playback step (`_run_pattern_step`) does not take that lock.
 
+Reproduced by Frank on `ec22da2`:
+- `put drums 1 kick`, `put drums 1 snare`, `undo` leaves both notes (`kxcd`).
+- `drummap kick 40`, `drummap snare 36`, then save and load moves the snare hits to note 40 (`wgq1`).
+- A failed `load` removes all patterns and adds no undo entry (`wgq1`, `kxcd`).
+
 Round trips — every path must keep every session field (`wgq1`):
 
 | Path | Layer |
@@ -264,10 +269,27 @@ Scenario: Save then Load through the UI restores the saved session
     key "D dorian", snap on, and a non-default octave
   When I click Save
   And I change every one of those values
-  And I add a project macro "extra"
   And I load the downloaded file with Load
   Then every session field equals the value at Save time
-  And the macro "extra" does not exist
+  # On hold (§10): what happens to a project macro that was added after Save
+
+Scenario: Undo removes only the last note added to a step       # L1, fails today (kxcd)
+  Given an empty drum pattern "drums"
+  When I run "put drums 1 kick", "put drums 1 snare", and "undo"
+  Then step 1 of "drums" has the kick and not the snare
+
+Scenario: Swapped drum notes survive save and load              # L1, fails today (wgq1)
+  Given "drummap kick 40" and "drummap snare 36" were run
+  And pattern "drums" has a kick on step 0 and a snare on step 4
+  When I save, run "reset" and "drummap reset", and load the file
+  Then step 0 has only note 40, labeled "kick"
+  And step 4 has only note 36, labeled "snare"
+
+Scenario: A failed load command changes nothing                 # L1, fails today (wgq1)
+  Given a session with pattern "drums"
+  When I run "load" on a file that fails during the restore
+  Then the log shows an error
+  And the session equals the session before the command
 
 Scenario: Loading a file without bpm shows a clear error
   When I load a JSON file that has no "bpm" field
@@ -374,11 +396,11 @@ covers these manually. Automate one happy path per control; keep the rest manual
 | Issue | Risk area | Covered by | Layer |
 |---|---|---|---|
 | wgq1 | Session save/load, all paths; one `drum_map` shape; session writes under the lock | §5.4 round-trip table and scenarios; Frank's L1 scenarios | L1, L2, L3 |
-| kxcd | Undo/redo completeness | Frank's design + §5.1 undo-key scenario | L1, L3 |
+| kxcd | Undo/redo completeness | Frank's design + §5.1 undo-key scenario + §5.4 undo-note scenario | L1, L3 |
 | 4ar7 | MIDI output / playback loop | H4 + §5.5 MIDI-port scenario (L1) + playhead scenarios (L3) | L1, L3 |
 | g6c0 | Missing/bad args | Parametrized L1 test over all registered commands + §5.2 usage scenario | L1, L3 |
 | 60qm | Private access; events still reach UI | §5.3 listener-only scenario | L2, L3 |
-| n2ek | DRUM_MAP global state | §5.1 drum-name outline (load, drummap edit, drummap reset, undo) | L1, L3 |
+| n2ek | DRUM_MAP global state | §5.1 drum-name outline (load, drummap edit, drummap reset); undo is on hold (§10) | L1, L3 |
 | y2zm | Startup/shutdown autosave | H2 + restart scenario: restart restores last session; shutdown autosaves to the configured path; tests never touch the repo `.autosave.json` or `settings.json` | L2 |
 | kc76 | Dispatch + mode routing | §5.6, run before and after the split | L1, L3 |
 | r5d5 | Coverage measures core/ and audio/ | Check: the coverage report lists `core/` and `audio/` | tooling |
@@ -422,3 +444,9 @@ with a note.
 3. Other tabs show command output and `macro_save` errors: yes (§5.3, `dyr7`).
 4. The UI shows key, snap, and synth context: yes (§5.1, §5.6, `r07p`).
 5. Remembered bugs: mostly the UI not showing the current state correctly. §5.1 goes first.
+
+On hold until the owner decides the `wgq1`/`kxcd` design points (Frank is asking). Do not
+write expected results for these yet:
+- Undo after `drummap`.
+- Project macros on load: replace or merge.
+- Undo of synth edits.
