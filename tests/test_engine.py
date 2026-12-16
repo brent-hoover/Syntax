@@ -110,9 +110,11 @@ def test_stop_releases_held_notes_and_silences_every_channel(sequencer, midi_out
     assert silenced == list(range(16))
 
 
-def test_song_mode_plays_the_arranged_clip(sequencer, midi_output):
-    pattern = add_pattern(sequencer)
-    pattern.data = {0: [(60, 100, 1)]}
+def test_song_mode_plays_only_arranged_patterns(sequencer, midi_output):
+    arranged = add_pattern(sequencer, name="lead")
+    arranged.data = {0: [(60, 100, 1)]}
+    unarranged = add_pattern(sequencer, name="bass")
+    unarranged.data = {0: [(36, 100, 1)]}
     sequencer.arrangement.set_clip(0, "lead_track", Clip(pattern="lead"))
     sequencer.song_mode = True
 
