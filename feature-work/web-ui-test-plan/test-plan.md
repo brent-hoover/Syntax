@@ -171,15 +171,19 @@ Expected to fail today: the `drummap reset` row (suspected bug above).
 ```gherkin
 Scenario: Undo keeps drum hits on the current drum map          # fails today (kxcd)
   Given "new drums 16 9" and "put drums 1 kick" were run
-  And "drummap kick 40" and "put drums 5 snare" were run
+  And "put drums 5 snare" and then "drummap kick 40" were run
   When I run "undo"
+  # The restored snapshot is older than the drummap change, so the kick must be remapped.
   Then step 5 of "drums" is empty
   And the grid shows the step 1 hit on the row for note 40, labeled "kick"
 
 Scenario Outline: Undo of a synth edit updates the rack view    # fails today (kxcd)
   Given a track "lead" with the "subtr" instrument, and the rack view shows its cutoff
-  When I change the cutoff to 500 with <route> and then run "undo"
+  And I set up <route>, and then changed BPM from 120 to 140
+  When I run the edit, and the rack view shows cutoff 500
+  And I run "undo"
   Then the rack view shows the cutoff from before the edit
+  And BPM is still 140, so "undo" reverted only the synth edit
   Examples: "@lead set cutoff 500" | "set cutoff 500" after "synth lead" | "set cutoff 500" after "select lead"
 ```
 The three routes are separate code paths that return before the undo snapshot
@@ -282,13 +286,15 @@ Round trips — every path must keep every session field (`wgq1`):
 ```gherkin
 Scenario: Save then Load through the UI restores the saved session
   Given a session with patterns, tracks, an arrangement, song mode on,
-    key "D dorian", snap on, and a non-default octave
+    key "D dorian", snap on, a non-default octave, and project macro "fill"
+  And a global macro "build"
   When I click Save
   And I change every one of those values
-  And I add a project macro "extra"
+  And I change the commands of "fill" and add a project macro "extra"
   And I load the downloaded file with Load
   Then every session field equals the value at Save time
-  And the project macro "extra" does not exist
+  And "fill" has its commands from Save time, and "extra" does not exist
+  And "build" is still available as a global macro
 
 Scenario: Undo removes only the last note added to a step       # L1, fails today (kxcd)
   Given an empty drum pattern "drums"
