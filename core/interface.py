@@ -89,6 +89,10 @@ class CommandDef:
 _command_registry: list[CommandDef] = []
 
 
+class MissingArgumentsError(Exception):
+    """A command was called with fewer arguments than it requires."""
+
+
 def command(
     name: str,
     category: str,
@@ -273,6 +277,12 @@ class CommandInterface:
             _, out = self.handle(cmd_line)
             self._output.extend(out)
 
+    def _require_args(self, args: str, required_count: int) -> None:
+        """Abort the command when arguments are missing; the dispatcher then shows its usage."""
+        given_count = len(args.split())
+        if given_count < required_count:
+            raise MissingArgumentsError(f"needs {required_count} arguments, got {given_count}")
+
     def _note_name(self, midi_num: int) -> str:
         return midi_to_note_name(midi_num, self.seq.octave_offset)
 
@@ -329,6 +339,7 @@ class CommandInterface:
 
     @command("bpm", "transport", "set tempo", usage="bpm <N>", hint_args=["<tempo>"])
     def cmd_bpm(self, args: str) -> None:
+        self._require_args(args, 1)
         self.seq.bpm = float(args)
         self._emit(f"  BPM → {self.seq.bpm}")
 
@@ -342,6 +353,7 @@ class CommandInterface:
         hint_args=["<n>", "[steps=16]", "[channel=0]"],
     )
     def cmd_new(self, args: str) -> None:
+        self._require_args(args, 1)
         parts = args.split()
         name = parts[0]
         steps = int(parts[1]) if len(parts) > 1 else 16
@@ -377,6 +389,7 @@ class CommandInterface:
         hint_args=["<pattern|track>", "[note]"],
     )
     def cmd_mute(self, args: str) -> None:
+        self._require_args(args, 1)
         parts = args.split(None, 1)
         target = parts[0]
 
@@ -437,6 +450,7 @@ class CommandInterface:
         hint_args=["<pattern|track>", "[note]"],
     )
     def cmd_solo(self, args: str) -> None:
+        self._require_args(args, 1)
         parts = args.split(None, 1)
         target = parts[0]
 
@@ -1086,6 +1100,7 @@ class CommandInterface:
         hint_args=["<channel>", "<cc#>", "<value>"],
     )
     def cmd_cc(self, args: str) -> None:
+        self._require_args(args, 3)
         parts = args.split()
         ch, cc, val = int(parts[0]), int(parts[1]), int(parts[2])
         self.seq._send(mido.Message("control_change", channel=ch, control=cc, value=val))
@@ -1099,6 +1114,7 @@ class CommandInterface:
         hint_args=["<channel>", "<program>"],
     )
     def cmd_pc(self, args: str) -> None:
+        self._require_args(args, 2)
         parts = args.split()
         ch, prog = int(parts[0]), int(parts[1])
         self.seq._send(mido.Message("program_change", channel=ch, program=prog))
@@ -2310,6 +2326,8 @@ class CommandInterface:
                     self.seq._notify({"type": "ui", "select": pat_name})
 
             self._notify_state()
+        except MissingArgumentsError:
+            self._emit(f"Usage: {self._commands[cmd].usage}")
         except Exception as e:
             logger.error("Command error: %s %s", cmd, args, exc_info=True)
             self._emit(f"  Error: {e}")
