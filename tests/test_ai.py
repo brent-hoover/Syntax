@@ -13,11 +13,12 @@ from ai import (
     handle_ai_request,
 )
 from core.interface import CommandInterface
+from tests.fake_midi_output import FakeMidiOutput
 
 
 @pytest.fixture()
 def chat():
-    return CommandInterface()
+    return CommandInterface(FakeMidiOutput())
 
 
 class TestToolDefinitions:

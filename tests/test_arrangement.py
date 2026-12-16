@@ -10,12 +10,13 @@ import pytest
 
 from core.arrangement import Arrangement, AutomationPoint, AutomationTrack, Clip
 from core.interface import CommandInterface
+from tests.fake_midi_output import FakeMidiOutput
 
 
 @pytest.fixture()
 def chat():
     """Create a fresh CommandInterface for each test."""
-    return CommandInterface()
+    return CommandInterface(FakeMidiOutput())
 
 
 def run(chat, cmd):
@@ -190,7 +191,7 @@ class TestSequencerArrangement:
             run(chat, f"save {path}")
 
             # Create a fresh interface and load
-            chat2 = CommandInterface()
+            chat2 = CommandInterface(FakeMidiOutput())
             run(chat2, f"load {path}")
 
             assert chat2.seq.song_mode is True
@@ -215,7 +216,7 @@ class TestSequencerArrangement:
             with open(path, "w") as f:
                 json.dump(data, f)
 
-            chat2 = CommandInterface()
+            chat2 = CommandInterface(FakeMidiOutput())
             run(chat2, f"load {path}")
             assert chat2.seq.song_mode is False
             assert chat2.seq.arrangement.clips == {}

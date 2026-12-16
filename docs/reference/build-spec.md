@@ -56,7 +56,8 @@ core/
   pattern.py        Pattern + remap_drum_notes
   tracks.py         Track
   arrangement.py    Clip, AutomationPoint, AutomationTrack, Arrangement
-  engine.py         Sequencer (MIDI port, playback thread, routing, save/load, get_state, describe)
+  midi_output.py    open_midi_output (virtual port, or existing port fallback), MidiOutput protocol
+  engine.py         Sequencer (playback thread, routing, save/load, get_state, describe)
   interface.py      @command registry, Macro, CommandInterface (every command + dispatcher)
   synth_dispatch.py SynthDispatcher (@<track> set|params|reset|preset|kit)
   theory.py         pytheory adapter; takes and returns MIDI ints and strings only

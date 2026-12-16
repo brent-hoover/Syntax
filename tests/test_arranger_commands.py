@@ -5,12 +5,13 @@ from __future__ import annotations
 import pytest
 
 from core.interface import CommandInterface
+from tests.fake_midi_output import FakeMidiOutput
 
 
 @pytest.fixture()
 def chat():
     """Create a fresh CommandInterface with arranger mode active."""
-    ci = CommandInterface()
+    ci = CommandInterface(FakeMidiOutput())
     # Set up a pattern and track for testing
     run(ci, "new drums 16 9")
     run(ci, "mktrack perc")
@@ -55,7 +56,7 @@ class TestArrangerPut:
 
     def test_put_outside_arranger_falls_through(self):
         """In pattern mode, put should NOT be consumed by arranger handler."""
-        ci = CommandInterface()
+        ci = CommandInterface(FakeMidiOutput())
         run(ci, "new drums 16 9")
         # Pattern-mode put — should work as normal pattern put
         out = run(ci, "put drums 0 kick")
@@ -149,7 +150,7 @@ class TestClipCommand:
         assert any("No clip" in line for line in out)
 
     def test_clip_outside_arranger(self):
-        ci = CommandInterface()
+        ci = CommandInterface(FakeMidiOutput())
         out = run(ci, "clip perc 0 vol 1.0")
         assert any("Arranger mode" in line for line in out)
 
@@ -169,7 +170,7 @@ class TestLoopCommand:
         assert chat.seq.arrangement.loop_end == 8
 
     def test_loop_outside_arranger(self):
-        ci = CommandInterface()
+        ci = CommandInterface(FakeMidiOutput())
         out = run(ci, "loop 0 4")
         assert any("Arranger mode" in line for line in out)
 
@@ -188,7 +189,7 @@ class TestGotoCommand:
         assert any("Scrolled" in line for line in out)
 
     def test_goto_outside_arranger(self):
-        ci = CommandInterface()
+        ci = CommandInterface(FakeMidiOutput())
         out = run(ci, "goto 4")
         assert any("Arranger mode" in line for line in out)
 
@@ -198,7 +199,7 @@ class TestGotoCommand:
 
 class TestForkCommand:
     def test_fork_duplicates_pattern(self):
-        ci = CommandInterface()
+        ci = CommandInterface(FakeMidiOutput())
         run(ci, "new drums 16 9")
         run(ci, "put drums 0 kick")
         out = run(ci, "fork drums as drums2")
@@ -209,25 +210,25 @@ class TestForkCommand:
         assert ci.seq.patterns["drums2"].name == "drums2"
 
     def test_fork_without_as(self):
-        ci = CommandInterface()
+        ci = CommandInterface(FakeMidiOutput())
         run(ci, "new drums 16 9")
         run(ci, "fork drums drums_copy")
         assert "drums_copy" in ci.seq.patterns
 
     def test_fork_source_not_found(self):
-        ci = CommandInterface()
+        ci = CommandInterface(FakeMidiOutput())
         out = run(ci, "fork nonexistent as copy")
         assert any("not found" in line for line in out)
 
     def test_fork_target_exists(self):
-        ci = CommandInterface()
+        ci = CommandInterface(FakeMidiOutput())
         run(ci, "new drums 16 9")
         run(ci, "new drums2 16 9")
         out = run(ci, "fork drums as drums2")
         assert any("already exists" in line for line in out)
 
     def test_fork_bad_usage(self):
-        ci = CommandInterface()
+        ci = CommandInterface(FakeMidiOutput())
         out = run(ci, "fork")
         assert any("Usage" in line for line in out)
 
@@ -237,23 +238,23 @@ class TestForkCommand:
 
 class TestParseBars:
     def test_single(self):
-        ci = CommandInterface()
+        ci = CommandInterface(FakeMidiOutput())
         assert ci._parse_bars("5") == [5]
 
     def test_range(self):
-        ci = CommandInterface()
+        ci = CommandInterface(FakeMidiOutput())
         assert ci._parse_bars("0-3") == [0, 1, 2, 3]
 
     def test_stride(self):
-        ci = CommandInterface()
+        ci = CommandInterface(FakeMidiOutput())
         assert ci._parse_bars("0-8:2") == [0, 2, 4, 6, 8]
 
     def test_comma_separated(self):
-        ci = CommandInterface()
+        ci = CommandInterface(FakeMidiOutput())
         assert ci._parse_bars("0,4,8") == [0, 4, 8]
 
     def test_mixed(self):
-        ci = CommandInterface()
+        ci = CommandInterface(FakeMidiOutput())
         assert ci._parse_bars("0,2-4,8") == [0, 2, 3, 4, 8]
 
 
