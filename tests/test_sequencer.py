@@ -1217,5 +1217,6 @@ class TestMissingArguments:
         run(chat, "bpm 140")
         run(chat, "undo")
         run(chat, "mute")
+        assert run(chat, "undo") == ["  Nothing to undo"]
         run(chat, "redo")
         assert chat.seq.bpm == 140
