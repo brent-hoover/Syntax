@@ -14,6 +14,7 @@ import math
 
 import numpy as np
 
+from audio.envelope import LinearAdsr
 from audio.params import Param
 from audio.voice import Voice
 
@@ -143,119 +144,56 @@ class FMVoice(Voice):
         self._mod_inc = 2.0 * math.pi * self._mod_freq / sr
         self._prev_mod_out = 0.0  # for feedback
 
-        # Amp envelope
-        self._attack_s = max(1, int(float(self.p("attack")) * sr))
-        self._decay_s = max(1, int(float(self.p("decay")) * sr))
-        self._sustain = float(self.p("sustain"))
-        self._release_s = max(1, int(float(self.p("release")) * sr))
-        self._env_level = 0.0
-        self._env_stage = "attack"
-        self._env_count = 0
-        self._release_level = 0.0
-
-        # Mod envelope
-        self._m_attack_s = max(1, int(float(self.p("mod_attack")) * sr))
-        self._m_decay_s = max(1, int(float(self.p("mod_decay")) * sr))
-        self._m_sustain = float(self.p("mod_sustain"))
-        self._m_release_s = max(1, int(float(self.p("mod_release")) * sr))
-        self._m_env_level = 0.0
-        self._m_env_stage = "attack"
-        self._m_env_count = 0
-        self._m_release_level = 0.0
+        self._amp_envelope = LinearAdsr(
+            max(1, int(float(self.p("attack")) * sr)),
+            max(1, int(float(self.p("decay")) * sr)),
+            float(self.p("sustain")),
+            max(1, int(float(self.p("release")) * sr)),
+        )
+        self._mod_envelope = LinearAdsr(
+            max(1, int(float(self.p("mod_attack")) * sr)),
+            max(1, int(float(self.p("mod_decay")) * sr)),
+            float(self.p("mod_sustain")),
+            max(1, int(float(self.p("mod_release")) * sr)),
+        )
 
         self._vol = float(self.p("volume"))
-
-    # ── Envelope helpers ──────────────────────────────────────────────────
-
-    def _next_amp_env(self) -> float:
-        stage = self._env_stage
-        if stage == "attack":
-            self._env_level = self._env_count / self._attack_s
-            if self._env_count >= self._attack_s:
-                self._env_stage = "decay"
-                self._env_count = 0
-                return 1.0
-        elif stage == "decay":
-            t = self._env_count / self._decay_s
-            self._env_level = 1.0 - t * (1.0 - self._sustain)
-            if self._env_count >= self._decay_s:
-                self._env_stage = "sustain"
-                self._env_level = self._sustain
-        elif stage == "sustain":
-            self._env_level = self._sustain
-        elif stage == "release":
-            t = self._env_count / self._release_s
-            self._env_level = self._release_level * (1.0 - t)
-            if self._env_count >= self._release_s:
-                self._env_level = 0.0
-                self.active = False
-                return 0.0
-        self._env_count += 1
-        return self._env_level
-
-    def _next_mod_env(self) -> float:
-        stage = self._m_env_stage
-        if stage == "attack":
-            self._m_env_level = self._m_env_count / self._m_attack_s
-            if self._m_env_count >= self._m_attack_s:
-                self._m_env_stage = "decay"
-                self._m_env_count = 0
-                return 1.0
-        elif stage == "decay":
-            t = self._m_env_count / self._m_decay_s
-            self._m_env_level = 1.0 - t * (1.0 - self._m_sustain)
-            if self._m_env_count >= self._m_decay_s:
-                self._m_env_stage = "sustain"
-                self._m_env_level = self._m_sustain
-        elif stage == "sustain":
-            self._m_env_level = self._m_sustain
-        elif stage == "release":
-            t = self._m_env_count / self._m_release_s
-            self._m_env_level = self._m_release_level * (1.0 - t)
-            if self._m_env_count >= self._m_release_s:
-                self._m_env_level = 0.0
-                return 0.0
-        self._m_env_count += 1
-        return self._m_env_level
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
     def release(self) -> None:
         if not self._released:
             self._released = True
-            self._release_level = self._env_level
-            self._env_stage = "release"
-            self._env_count = 0
-            self._m_release_level = self._m_env_level
-            self._m_env_stage = "release"
-            self._m_env_count = 0
+            self._amp_envelope.release()
+            self._mod_envelope.release()
 
     # ── Render ────────────────────────────────────────────────────────────
 
     def render(self, frames: int) -> np.ndarray:
-        out = np.empty(frames, dtype=np.float32)
+        steps = np.arange(frames)
+        carrier_phases = self._carrier_phase + self._carrier_inc * steps
+        self._carrier_phase = (self._carrier_phase + self._carrier_inc * frames) % (2.0 * math.pi)
 
-        for i in range(frames):
-            amp_env = self._next_amp_env()
-            mod_env = self._next_mod_env()
+        # Carrier modulated by modulator * index * mod_envelope
+        mod_amount = self._render_modulator(steps) * self._mod_index
+        mod_amount *= self._mod_envelope.render(frames)
+        amp_env = self._amp_envelope.render(frames)
+        self.active = not self._amp_envelope.is_finished
 
-            # Modulator with optional feedback
-            fb = self._feedback * self._prev_mod_out
-            mod_out = math.sin(self._mod_phase + fb)
-            self._prev_mod_out = mod_out
+        out = np.sin(carrier_phases + mod_amount) * amp_env * self.amplitude * self._vol
+        return np.stack([out, out], axis=1).astype(np.float32)
 
-            # Carrier modulated by modulator * index * mod_envelope
-            mod_amount = mod_out * self._mod_index * mod_env
-            carrier_out = math.sin(self._carrier_phase + mod_amount)
+    def _render_modulator(self, steps: np.ndarray) -> np.ndarray:
+        phases = self._mod_phase + self._mod_inc * steps
+        self._mod_phase = (self._mod_phase + self._mod_inc * len(steps)) % (2.0 * math.pi)
+        if self._feedback == 0.0:
+            return np.sin(phases)
 
-            out[i] = carrier_out * amp_env * self.amplitude * self._vol
-
-            # Advance phases
-            self._carrier_phase += self._carrier_inc
-            self._mod_phase += self._mod_inc
-            if self._carrier_phase > 2.0 * math.pi:
-                self._carrier_phase -= 2.0 * math.pi
-            if self._mod_phase > 2.0 * math.pi:
-                self._mod_phase -= 2.0 * math.pi
-
-        return np.stack([out, out], axis=1)
+        # With feedback each sample needs the one before it, so this cannot be vectorised
+        previous = self._prev_mod_out
+        modulator = []
+        for phase in phases.tolist():
+            previous = math.sin(phase + self._feedback * previous)
+            modulator.append(previous)
+        self._prev_mod_out = previous
+        return np.array(modulator)

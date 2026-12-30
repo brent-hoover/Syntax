@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from audio.engine import MAX_VOICES, AudioEngine
+from audio.filters import lowpass_coefficients
 from audio.synths.drum import DrumVoice
 from audio.synths.sampler import SamplerVoice
 from audio.synths.sine import SineVoice
@@ -208,11 +209,12 @@ class TestSubtractiveVoice:
         frames = 512
         assert not np.allclose(v0.render(frames), v1.render(frames))
 
-    def test_biquad_coeffs_stability(self):
-        """Biquad coeffs should not blow up at edge cutoffs."""
-        for cutoff in (20.0, 1000.0, 20000.0):
-            coeffs = SubtractiveVoice._biquad_coeffs(cutoff, 0.5, 48000)
-            assert all(np.isfinite(c) for c in coeffs)
+    def test_lowpass_is_stable_at_every_cutoff(self):
+        """Both poles lie inside the unit circle, so the filter cannot blow up."""
+        cutoffs = np.array([20.0, 100.0, 1000.0, 10000.0, 20000.0, 30000.0])
+        _, _, _, a1, a2 = lowpass_coefficients(cutoffs, 0.99, 48000)
+        assert np.all(np.abs(a2) < 1.0)
+        assert np.all(np.abs(a1) < 1.0 + a2)
 
 
 # ── AudioEngine ───────────────────────────────────────────────────────────────

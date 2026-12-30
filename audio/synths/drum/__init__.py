@@ -15,7 +15,9 @@ from typing import Any
 
 import numpy as np
 
+from audio.filters import Biquad, lowpass_coefficients
 from audio.params import Param
+from audio.sample_grid import GRID_SAMPLES, split_at_grid
 from audio.synths.drum.engines import ENGINE_REGISTRY, DrumEngine
 from audio.voice import Voice
 from core.constants import DRUM_MAP
@@ -214,12 +216,12 @@ class DrumVoice(Voice):
         # Fade-in length; engines shape only the decay
         self._attack_samples = int(float(slot.get("attack", 0.001)) * self.SAMPLE_RATE)
 
-        # Biquad LP filter state
-        self._cutoff = float(slot.get("cutoff", 20000.0))
-        self._resonance = float(slot.get("resonance", 0.0))
-        self._filter_bypass = self._cutoff >= 19999.0
-        self._x1 = self._x2 = 0.0
-        self._y1 = self._y2 = 0.0
+        # Biquad LP filter, left out when it is fully open
+        cutoff = float(slot.get("cutoff", 20000.0))
+        resonance = float(slot.get("resonance", 0.0))
+        self._filter = None if cutoff >= 19999.0 else Biquad()
+        if self._filter is not None:
+            self._filter_coefficients = lowpass_coefficients(cutoff, resonance, self.SAMPLE_RATE)
 
         # Pan gains (equal-power)
         pan = max(-1.0, min(1.0, self._slot_pan))
@@ -233,61 +235,31 @@ class DrumVoice(Voice):
         """Drums are one-shots — release is a no-op."""
         self._released = True
 
-    @staticmethod
-    def _biquad_lp(cutoff: float, resonance: float, sr: int) -> tuple:
-        """Compute biquad low-pass filter coefficients."""
-        cutoff = max(20.0, min(float(sr) * 0.499, cutoff))
-        q = 0.5 + resonance * 9.5
-        w0 = 2.0 * math.pi * cutoff / sr
-        alpha = math.sin(w0) / (2.0 * q)
-        cos_w0 = math.cos(w0)
-        b0 = (1.0 - cos_w0) / 2.0
-        b1 = 1.0 - cos_w0
-        b2 = (1.0 - cos_w0) / 2.0
-        a0 = 1.0 + alpha
-        a1 = -2.0 * cos_w0
-        a2 = 1.0 - alpha
-        return b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0
-
     def render(self, frames: int) -> np.ndarray:
+        """Render `frames` samples as a (frames, 2) float32 stereo array."""
         if not self.active or self._engine is None:
             return np.zeros((frames, 2), dtype=np.float32)
 
-        # Get raw mono from engine
-        raw = self._engine.render(frames)
-        sr = self.SAMPLE_RATE
-        vol = self._slot_volume * self._master_volume
+        mono = np.zeros(frames)
+        # The filter rings on after the engine, so stop at a grid point: at the end of the
+        # block, the length of that ringing would depend on the block sizes
+        for start, stop in split_at_grid(self._sample_idx, frames):
+            mono[start:stop] = self._render_mono(self._engine, stop - start)
+            if self._engine.is_done and self._sample_idx % GRID_SAMPLES == 0:
+                self.active = False
+                break
 
-        # Pre-compute filter coefficients if needed
-        if not self._filter_bypass:
-            b0, b1, b2, a1, a2 = self._biquad_lp(self._cutoff, self._resonance, sr)
+        mono *= self._slot_volume * self._master_volume
+        return np.stack([mono * self._gain_l, mono * self._gain_r], axis=1).astype(np.float32)
 
-        out_l = np.empty(frames, dtype=np.float32)
-        out_r = np.empty(frames, dtype=np.float32)
-
-        for i in range(frames):
-            sample = raw[i]
-
-            if self._sample_idx < self._attack_samples:
-                sample *= self._sample_idx / self._attack_samples
-            self._sample_idx += 1
-
-            # Biquad LP filter
-            if not self._filter_bypass:
-                x0 = sample
-                y0 = b0 * x0 + b1 * self._x1 + b2 * self._x2 - a1 * self._y1 - a2 * self._y2
-                self._x2, self._x1 = self._x1, x0
-                self._y2, self._y1 = self._y1, y0
-                sample = y0
-
-            sample *= vol
-
-            # Stereo pan
-            out_l[i] = sample * self._gain_l
-            out_r[i] = sample * self._gain_r
-
-        # Engine controls its own envelope — mark done when it says so
-        if self._engine.is_done:
-            self.active = False
-
-        return np.stack([out_l, out_r], axis=1)
+    def _render_mono(self, engine: DrumEngine, frames: int) -> np.ndarray:
+        """Engine sound with the attack fade and the filter applied."""
+        mono = engine.render(frames).astype(np.float64)
+        fading = max(0, min(frames, self._attack_samples - self._sample_idx))
+        if fading > 0:
+            fade_steps = np.arange(self._sample_idx, self._sample_idx + fading)
+            mono[:fading] *= fade_steps / self._attack_samples
+        self._sample_idx += frames
+        if self._filter is None:
+            return mono
+        return self._filter.process(mono, *self._filter_coefficients)

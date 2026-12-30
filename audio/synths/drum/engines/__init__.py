@@ -20,11 +20,32 @@ class DrumEngine:
         self.amplitude = velocity / 127.0
         self._params = params
         self._done = False
+        self._decay_samples = 1
+        self._sample_idx = 0
 
     def p(self, name: str, default: float = 0.0) -> float:
         """Get a param value, with fallback default."""
         val = self._params.get(name, default)
         return float(val) if not isinstance(val, str) else default
+
+    def _advance_decay(self, frames: int) -> tuple[np.ndarray, np.ndarray]:
+        """Move `frames` samples through the decay, ending the sound once it is over.
+
+        Returns, for the samples still sounding (so maybe fewer than `frames`), their
+        index since note-on and the fraction of the decay left, from 1 towards 0.
+        """
+        count = min(frames, max(0, self._decay_samples - self._sample_idx))
+        if count < frames:
+            self._done = True
+        indices = np.arange(self._sample_idx, self._sample_idx + count)
+        self._sample_idx += count
+        return indices, 1.0 - indices / self._decay_samples
+
+    def _to_block(self, sounding: np.ndarray, frames: int) -> np.ndarray:
+        """Scale by velocity and pad with silence to a float32 block."""
+        out = np.zeros(frames, dtype=np.float32)
+        out[: len(sounding)] = sounding * self.amplitude
+        return out
 
     def render(self, frames: int) -> np.ndarray:
         """Return mono (frames,) float32 raw sound."""

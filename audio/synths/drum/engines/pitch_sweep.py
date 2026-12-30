@@ -34,38 +34,20 @@ class PitchSweepEngine(DrumEngine):
         self._decay_samples = max(1, int(self.p("decay", 0.3) * sr))
 
         self._phase = 0.0
-        self._sample_idx = 0
 
     def render(self, frames: int) -> np.ndarray:
-        out = np.empty(frames, dtype=np.float32)
-        sr = self.SAMPLE_RATE
+        indices, remaining = self._advance_decay(frames)
 
-        for i in range(frames):
-            idx = self._sample_idx
+        sweep_left = 1.0 - np.minimum(1.0, indices / self._sweep_samples)
+        freqs = self._base_freq + self._sweep_range * sweep_left**2
+        phases = self._phase + np.add.accumulate(2.0 * math.pi * freqs / self.SAMPLE_RATE)
+        if len(phases) > 0:
+            self._phase = float(phases[-1]) % (2.0 * math.pi)
+        sounding = np.sin(phases) * remaining**2
 
-            if idx >= self._decay_samples:
-                out[i] = 0.0
-                self._done = True
-                out[i + 1 :] = 0.0
-                break
-
-            env = max(0.0, 1.0 - idx / self._decay_samples)
-            env = env * env
-
-            sweep_t = min(1.0, idx / self._sweep_samples)
-            freq = self._base_freq + self._sweep_range * (1.0 - sweep_t) ** 2
-
-            self._phase += 2.0 * math.pi * freq / sr
-            if self._phase > 2.0 * math.pi:
-                self._phase -= 2.0 * math.pi
-            sample = math.sin(self._phase) * env * self.amplitude
-
-            if idx < self._click_samples and self._click_level > 0:
-                click_env = 1.0 - idx / self._click_samples
-                noise = (np.random.random() * 2.0 - 1.0) * click_env * self._click_level
-                sample += noise * self.amplitude
-
-            out[i] = sample
-            self._sample_idx += 1
-
-        return out.astype(np.float32)
+        clicks = np.count_nonzero(indices < self._click_samples) if self._click_level > 0 else 0
+        if clicks > 0:
+            click_env = 1.0 - indices[:clicks] / self._click_samples
+            noise = np.random.random(clicks) * 2.0 - 1.0
+            sounding[:clicks] += noise * click_env * self._click_level
+        return self._to_block(sounding, frames)

@@ -10,6 +10,7 @@ import math
 
 import numpy as np
 
+from audio.filters import OnePoleLowpass
 from audio.synths.drum.engines import DrumEngine
 
 
@@ -32,39 +33,14 @@ class ToneNoiseEngine(DrumEngine):
         # One-pole LP filter for noise
         rc = 1.0 / (2.0 * math.pi * self._noise_cutoff)
         dt = 1.0 / sr
-        self._noise_alpha = dt / (rc + dt)
-        self._noise_prev = 0.0
-
-        self._sample_idx = 0
+        self._noise_filter = OnePoleLowpass(dt / (rc + dt))
 
     def render(self, frames: int) -> np.ndarray:
-        out = np.empty(frames, dtype=np.float32)
+        _, remaining = self._advance_decay(frames)
+        count = len(remaining)
 
-        for i in range(frames):
-            idx = self._sample_idx
+        tone = np.sin(self._phase + self._phase_inc * np.arange(count)) * remaining**2
+        self._phase = (self._phase + self._phase_inc * count) % (2.0 * math.pi)
 
-            if idx >= self._decay_samples:
-                out[i] = 0.0
-                self._done = True
-                out[i + 1 :] = 0.0
-                break
-
-            t = idx / self._decay_samples
-            tone_env = max(0.0, 1.0 - t) ** 2
-            noise_env = max(0.0, 1.0 - t) ** 1.5
-
-            tone = math.sin(self._phase) * tone_env
-            self._phase += self._phase_inc
-            if self._phase > 2.0 * math.pi:
-                self._phase -= 2.0 * math.pi
-
-            raw_noise = np.random.random() * 2.0 - 1.0
-            self._noise_prev += self._noise_alpha * (raw_noise - self._noise_prev)
-            noise = self._noise_prev * noise_env
-
-            mix = self._noise_mix
-            sample = ((1.0 - mix) * tone + mix * noise) * self.amplitude
-            out[i] = sample
-            self._sample_idx += 1
-
-        return out.astype(np.float32)
+        noise = self._noise_filter.process(np.random.random(count) * 2.0 - 1.0) * remaining**1.5
+        return self._to_block((1.0 - self._noise_mix) * tone + self._noise_mix * noise, frames)

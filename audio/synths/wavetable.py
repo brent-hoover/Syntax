@@ -14,6 +14,7 @@ import math
 
 import numpy as np
 
+from audio.envelope import LinearAdsr
 from audio.params import Param
 from audio.voice import Voice
 
@@ -202,14 +203,14 @@ class WavetableVoice(Voice):
         freq = self.midi_to_hz(note)
         self._table = _WAVETABLE
         self._num_waves = self._table.shape[0]
+        self._detune = float(self.p("detune"))
 
         # Oscillator 1
         self._phase = 0.0
         self._phase_inc = freq * TABLE_SIZE / sr
 
         # Oscillator 2 (detuned) for stereo width
-        detune_cents = float(self.p("detune"))
-        freq2 = freq * (2.0 ** (detune_cents / 1200.0))
+        freq2 = freq * (2.0 ** (self._detune / 1200.0))
         self._phase2 = 0.0
         self._phase_inc2 = freq2 * TABLE_SIZE / sr
 
@@ -220,133 +221,57 @@ class WavetableVoice(Voice):
         self._sweep_samples = max(1, int(sweep_time * sr))
         self._sweep_count = 0
 
-        # Amp envelope
-        self._attack_s = max(1, int(float(self.p("attack")) * sr))
-        self._decay_s = max(1, int(float(self.p("decay")) * sr))
-        self._sustain = float(self.p("sustain"))
-        self._release_s = max(1, int(float(self.p("release")) * sr))
-        self._env_level = 0.0
-        self._env_stage = "attack"
-        self._env_count = 0
-        self._release_level = 0.0
-
+        self._amp_envelope = LinearAdsr(
+            max(1, int(float(self.p("attack")) * sr)),
+            max(1, int(float(self.p("decay")) * sr)),
+            float(self.p("sustain")),
+            max(1, int(float(self.p("release")) * sr)),
+        )
         self._vol = float(self.p("volume"))
-
-    def _next_amp_env(self) -> float:
-        stage = self._env_stage
-        if stage == "attack":
-            self._env_level = self._env_count / self._attack_s
-            if self._env_count >= self._attack_s:
-                self._env_stage = "decay"
-                self._env_count = 0
-                return 1.0
-        elif stage == "decay":
-            t = self._env_count / self._decay_s
-            self._env_level = 1.0 - t * (1.0 - self._sustain)
-            if self._env_count >= self._decay_s:
-                self._env_stage = "sustain"
-                self._env_level = self._sustain
-        elif stage == "sustain":
-            self._env_level = self._sustain
-        elif stage == "release":
-            t = self._env_count / self._release_s
-            self._env_level = self._release_level * (1.0 - t)
-            if self._env_count >= self._release_s:
-                self._env_level = 0.0
-                self.active = False
-                return 0.0
-        self._env_count += 1
-        return self._env_level
-
-    def _read_table(self, phase: float, pos: float) -> float:
-        """Read from wavetable with linear interpolation in both dimensions."""
-        table = self._table
-        num_waves = self._num_waves
-
-        # Clamp position to [0, 1]
-        pos = max(0.0, min(1.0, pos))
-
-        # Map position to waveform index (0 to num_waves-1)
-        wave_pos = pos * (num_waves - 1)
-        wave_idx = int(wave_pos)
-        wave_frac = wave_pos - wave_idx
-        wave_idx2 = min(wave_idx + 1, num_waves - 1)
-
-        # Phase interpolation within waveform
-        phase_mod = phase % TABLE_SIZE
-        sample_idx = int(phase_mod)
-        sample_frac = phase_mod - sample_idx
-        next_idx = (sample_idx + 1) % TABLE_SIZE
-
-        # Bilinear interpolation: wave dimension × sample dimension
-        s00 = table[wave_idx, sample_idx]
-        s01 = table[wave_idx, next_idx]
-        s10 = table[wave_idx2, sample_idx]
-        s11 = table[wave_idx2, next_idx]
-
-        # Interpolate along sample axis
-        s0 = s00 + sample_frac * (s01 - s00)
-        s1 = s10 + sample_frac * (s11 - s10)
-
-        # Interpolate along wave axis
-        return s0 + wave_frac * (s1 - s0)
 
     def release(self) -> None:
         if not self._released:
             self._released = True
-            self._release_level = self._env_level
-            self._env_stage = "release"
-            self._env_count = 0
+            self._amp_envelope.release()
 
     def render(self, frames: int) -> np.ndarray:
-        out_l = np.empty(frames, dtype=np.float32)
-        out_r = np.empty(frames, dtype=np.float32)
+        wave_positions = self._wave_positions(frames)
+        gain = self._amp_envelope.render(frames) * self.amplitude * self._vol
+        self.active = not self._amp_envelope.is_finished
 
-        phase = self._phase
-        phase2 = self._phase2
-        phase_inc = self._phase_inc
-        phase_inc2 = self._phase_inc2
-        base_pos = self._base_pos
-        sweep = self._sweep
-        sweep_samples = self._sweep_samples
-        sweep_count = self._sweep_count
-        vol = self._vol
-        amp = self.amplitude
-        detune = float(self.p("detune"))
+        steps = np.arange(frames)
+        left = self._read_table(self._phase + self._phase_inc * steps, wave_positions) * gain
+        self._phase = (self._phase + self._phase_inc * frames) % TABLE_SIZE
+        if not self._detune > 0:  # also true for NaN, which a saved session can hold
+            return np.stack([left, left], axis=1).astype(np.float32)
 
-        for i in range(frames):
-            env = self._next_amp_env()
+        right = self._read_table(self._phase2 + self._phase_inc2 * steps, wave_positions) * gain
+        self._phase2 = (self._phase2 + self._phase_inc2 * frames) % TABLE_SIZE
+        return np.stack([left, right], axis=1).astype(np.float32)
 
-            # Compute current position with sweep
-            if sweep_count < sweep_samples:
-                t = sweep_count / sweep_samples
-                # Exponential sweep for more musical feel
-                pos = base_pos + sweep * (1.0 - (1.0 - t) * (1.0 - t))
-                sweep_count += 1
-            else:
-                pos = base_pos + sweep
+    def _wave_positions(self, frames: int) -> np.ndarray:
+        """Where to read between the waveforms, from 0 to num_waves - 1, for each sample."""
+        progress = np.arange(self._sweep_count, self._sweep_count + frames) / self._sweep_samples
+        self._sweep_count += frames
+        # Exponential sweep for more musical feel
+        remaining = 1.0 - np.minimum(progress, 1.0)
+        positions = self._base_pos + self._sweep * (1.0 - remaining * remaining)
+        # fmin turns NaN, which a saved session can hold, into 1.0. np.clip would keep it.
+        return np.fmax(0.0, np.fmin(1.0, positions)) * (self._num_waves - 1)
 
-            # Read from wavetable
-            sample1 = self._read_table(phase, pos)
-            gain = env * amp * vol
+    def _read_table(self, phases: np.ndarray, wave_positions: np.ndarray) -> np.ndarray:
+        """Read the table with linear interpolation, along the cycle and between waveforms."""
+        wrapped_phases = phases % TABLE_SIZE
+        sample_idx = wrapped_phases.astype(np.intp)
+        sample_frac = wrapped_phases - sample_idx
+        next_idx = (sample_idx + 1) % TABLE_SIZE
 
-            if detune > 0:
-                sample2 = self._read_table(phase2, pos)
-                out_l[i] = float(sample1 * gain)
-                out_r[i] = float(sample2 * gain)
-            else:
-                out_l[i] = float(sample1 * gain)
-                out_r[i] = out_l[i]
+        wave_idx = wave_positions.astype(np.intp)
+        wave_frac = wave_positions - wave_idx
+        next_wave_idx = np.minimum(wave_idx + 1, self._num_waves - 1)
 
-            phase += phase_inc
-            if phase >= TABLE_SIZE:
-                phase -= TABLE_SIZE
-            phase2 += phase_inc2
-            if phase2 >= TABLE_SIZE:
-                phase2 -= TABLE_SIZE
-
-        self._phase = phase
-        self._phase2 = phase2
-        self._sweep_count = sweep_count
-
-        return np.stack([out_l, out_r], axis=1)
+        near = self._table[wave_idx, sample_idx]
+        near += sample_frac * (self._table[wave_idx, next_idx] - near)
+        far = self._table[next_wave_idx, sample_idx]
+        far += sample_frac * (self._table[next_wave_idx, next_idx] - far)
+        return near + wave_frac * (far - near)

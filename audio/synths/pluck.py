@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import numpy as np
 
+from audio.filters import OnePoleLowpass
 from audio.params import Param
+from audio.sample_grid import GRID_SAMPLES, split_at_grid
 from audio.voice import Voice
 
 # Named material presets for the `material` semantic param.
@@ -173,10 +175,11 @@ class PluckVoice(Voice):
         self._damp_coeff = damping
 
         # Body resonance: simple one-pole LP on output
-        self._body_state = 0.0
+        self._body_filter = OnePoleLowpass(self._body)
 
         # Track total samples for auto-deactivation
         self._total_samples = 0
+        self._peak = 0.0  # since the last grid point
         # Decay time: depends on damping and frequency
         # Rough estimate: lower damping = longer ring
         base_decay = 3.0 / (0.01 + damping)
@@ -195,60 +198,75 @@ class PluckVoice(Voice):
             self._release_dec = 1.0 / fade_samples
 
     def render(self, frames: int) -> np.ndarray:
-        out = np.empty(frames, dtype=np.float32)
-        buf = self._buf
-        buf_len = self._delay_len + 1
-        pos = self._pos
-        damp = self._damp_coeff
-        frac = self._frac
-        body = self._body
-        body_state = self._body_state
-        vol = self._vol
-        release_gain = self._release_gain
-        release_dec = self._release_dec
-        release_started = self._release_started
+        if frames == 0:
+            return np.zeros((0, 2), dtype=np.float32)
+        sample = self._render_string(frames)
+        if self._body > 0.0:
+            resonance = self._body_filter.process(sample)
+            sample = sample * (1.0 - self._body * 0.5) + resonance * self._body * 0.5
+        out = (sample * self._vol * self._render_release_gain(frames)).astype(np.float32)
 
-        for i in range(frames):
-            # Read from delay line with fractional interpolation
-            curr = buf[pos]
-            next_pos = (pos + 1) % buf_len
-            nxt = buf[next_pos]
-            sample = curr + frac * (nxt - curr)
-
-            # Karplus-Strong filter: average adjacent samples with loss
-            # loss = 1 - damp: higher damping = more energy lost per cycle
-            filtered = (1.0 - damp) * 0.5 * (curr + nxt)
-
-            # Write back filtered sample
-            buf[pos] = filtered
-
-            # Body resonance (one-pole LP on output)
-            if body > 0.0:
-                body_state = body_state + body * (sample - body_state)
-                sample = sample * (1.0 - body * 0.5) + body_state * body * 0.5
-
-            # Release fade
-            if release_started:
-                release_gain -= release_dec
-                if release_gain <= 0.0:
-                    release_gain = 0.0
-                    self.active = False
-
-            out[i] = float(sample * vol * release_gain)
-
-            pos = next_pos
-
-        self._pos = pos
-        self._body_state = body_state
-        self._release_gain = release_gain
-
-        # Auto-deactivate when energy drops below threshold
-        self._total_samples += frames
-        if self._total_samples > self._max_samples:
-            self.active = False
-        elif not release_started:
-            peak = float(np.max(np.abs(out)))
-            if self._total_samples > self.SAMPLE_RATE * 0.1 and peak < 0.0001:
-                self.active = False
-
+        self._stop_when_spent(out)
         return np.stack([out, out], axis=1)
+
+    def _stop_when_spent(self, out: np.ndarray) -> None:
+        """End the voice, silencing the rest of `out`, once its time or energy is used up.
+
+        Checked at grid points only: in a very short block, a ringing string can look
+        silent just because it crosses zero.
+        """
+        position = self._total_samples
+        self._total_samples += len(out)
+        for start, stop in split_at_grid(position, len(out)):
+            self._peak = max(self._peak, float(np.max(np.abs(out[start:stop]))))
+            elapsed = position + stop
+            if elapsed % GRID_SAMPLES != 0:
+                return
+            has_rung = elapsed > self.SAMPLE_RATE * 0.1
+            is_quiet = not self._release_started and has_rung and self._peak < 0.0001
+            self._peak = 0.0
+            if is_quiet or elapsed > self._max_samples:
+                self.active = False
+                out[stop:] = 0.0
+                return
+
+    def _render_string(self, frames: int) -> np.ndarray:
+        """Karplus-Strong: read the delay line, writing back each sample averaged and damped.
+
+        A sample needs only its own cell and the next one, so everything up to the point
+        where the line wraps onto cells already rewritten can be computed at once.
+        """
+        # loss = 1 - damp: higher damping = more energy lost per cycle
+        loss = (1.0 - self._damp_coeff) * 0.5
+        line = self._buf
+        rendered = np.empty(frames)
+        done = 0
+        while done < frames:
+            start = self._pos
+            # The last cell averages with the first, which must have been rewritten by then
+            last_cell = len(line) - 1
+            stop = last_cell if start < last_cell else len(line)
+            stop = min(stop, start + frames - done)
+            current = line[start:stop]
+            following = line[start + 1 : stop + 1] if stop < len(line) else line[:1]
+
+            # Fractional delay for tuning accuracy (linear interpolation)
+            count = stop - start
+            rendered[done : done + count] = current + self._frac * (following - current)
+            line[start:stop] = loss * (current + following)
+            self._pos = stop % len(line)
+            done += count
+        return rendered
+
+    def _render_release_gain(self, frames: int) -> np.ndarray | float:
+        """Fade-out gain per sample. Ends the voice when it reaches zero."""
+        if not self._release_started:
+            return 1.0
+        # Subtracted step by step, so the block sizes do not change which sample reaches zero
+        steps = np.full(frames + 1, self._release_dec)
+        steps[0] = self._release_gain
+        gains = np.subtract.accumulate(steps)[1:]
+        self._release_gain = float(gains[-1])
+        if self._release_gain <= 0.0:
+            self.active = False
+        return np.maximum(gains, 0.0)
