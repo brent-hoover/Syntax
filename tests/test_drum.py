@@ -687,6 +687,102 @@ class TestDrumMapChanges:
         assert "→ drums" in "\n".join(output)
 
 
+class TestDrumMapMovesHits:
+    """'drummap' moves the hits of one sound and leaves the others where they are."""
+
+    @pytest.fixture(params=[0, 9], ids=["drum-track", "channel-9"])
+    def beat(self, chat, request):
+        """Kick on step 0, snare on step 4, hihat on step 8."""
+        chat.handle(f"new beat 16 {request.param}")
+        if request.param != 9:
+            chat.handle("assign beat drums")
+        for step, sound in [(0, "kick"), (4, "snare"), (8, "hihat")]:
+            chat.handle(f"put beat {step} {sound}")
+        return chat.seq.patterns["beat"]
+
+    @staticmethod
+    def _notes(pattern) -> dict[int, list[int]]:
+        return {step: [n for n, _, _ in hits] for step, hits in pattern.data.items() if hits}
+
+    def test_gm_note_taken_by_another_sound_is_not_moved(self, chat, beat):
+        for remap in ("kick 40", "snare 36", "kick 41"):
+            chat.handle(f"drummap {remap}")
+        assert self._notes(beat) == {0: [41], 4: [36], 8: [42]}
+
+    def test_note_shared_with_another_sound_is_not_moved(self, chat, beat):
+        chat.handle("drummap ride 38")
+        chat.handle("drummap ride 51")
+        assert self._notes(beat) == {0: [36], 4: [38], 8: [42]}
+
+    def test_hits_on_unused_gm_note_follow_the_sound(self, chat, beat):
+        chat.handle("drummap kick 40")
+        beat.set_step(12, 36)
+        chat.handle("drummap kick 41")
+        assert self._notes(beat) == {0: [41], 4: [38], 8: [42], 12: [41]}
+
+    def test_repeating_a_remap_moves_leftover_gm_hits(self, chat, beat):
+        """Sessions saved before drummap covered drum tracks still hold GM notes."""
+        chat.handle("drummap kick 40")
+        beat.set_step(12, 36)
+        chat.handle("drummap kick 40")
+        assert self._notes(beat)[12] == [40]
+
+    def test_reset_moves_hits_mutes_and_swing_back(self, chat, beat):
+        chat.handle("drummap hihat 44")
+        beat.muted_notes.add(44)
+        beat.swing_notes[44] = 30
+        _, output = chat.handle("drummap reset")
+        assert self._notes(beat) == {0: [36], 4: [38], 8: [42]}
+        assert beat.muted_notes == {42}
+        assert beat.swing_notes == {42: 30}
+        assert "Updated 1 hit(s)" in "\n".join(output)
+
+    def test_reset_keeps_swapped_sounds_apart(self, chat, beat):
+        for remap in ("kick 40", "snare 36", "kick 38"):
+            chat.handle(f"drummap {remap}")
+        assert self._notes(beat) == {0: [38], 4: [36], 8: [42]}
+        beat.muted_notes.add(38)
+        beat.swing_notes.update({38: 10, 36: 20})
+
+        chat.handle("drummap reset")
+
+        assert self._notes(beat) == {0: [36], 4: [38], 8: [42]}
+        assert beat.muted_notes == {36}
+        assert beat.swing_notes == {36: 10, 38: 20}
+
+    def test_reset_does_not_move_hits_already_on_a_gm_note(self, chat, beat):
+        """'ride' shares the kick's note; the hits there must stay with the kick."""
+        chat.handle("drummap ride 36")
+        chat.handle("drummap reset")
+        assert self._notes(beat)[0] == [36]
+
+    def test_reset_ignores_removed_custom_name_on_the_same_note(self, chat, beat):
+        chat.handle("drummap hihat 44")
+        chat.handle("drummap shaker 44")
+        chat.handle("drummap reset")
+        assert self._notes(beat)[8] == [42]
+
+    @pytest.mark.parametrize("note", ["128", "20000", "C-5", "C20"])
+    def test_note_outside_midi_range_is_rejected(self, chat, beat, note):
+        drum_map_before = dict(DRUM_MAP)
+        _, output = chat.handle(f"drummap kick {note}")
+        assert "0-127" in "\n".join(output)
+        assert drum_map_before == DRUM_MAP
+        assert self._notes(beat)[0] == [36]
+
+    @pytest.mark.parametrize("note", [0, 127])
+    def test_midi_range_limits_are_accepted(self, chat, beat, note):
+        chat.handle(f"drummap kick {note}")
+        assert self._notes(beat)[0] == [note]
+
+    def test_count_covers_only_hits_that_moved(self, chat, beat):
+        beat.set_step(12, 40)
+        _, output = chat.handle("drummap kick 40")
+        assert "Updated 1 hit(s)" in "\n".join(output)
+        _, output = chat.handle("drummap kick 40")
+        assert "Updated" not in "\n".join(output)
+
+
 # ── Track-level params, reset and attack ───────────────────────────────────
 
 

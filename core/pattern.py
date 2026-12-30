@@ -33,6 +33,21 @@ class Pattern:
     def clear(self) -> None:
         self.data.clear()
 
+    def move_notes(self, note_moves: dict[int, int]) -> int:
+        """Move hits, mutes and swing to new notes; return the number of hits moved.
+
+        All moves happen at once, so two sounds can swap notes without merging.
+        """
+        moved_hits = 0
+        for step, hits in list(self.data.items()):
+            moved_hits += sum(1 for note, _, _ in hits if note in note_moves)
+            self.data[step] = [(note_moves.get(n, n), v, g) for n, v, g in hits]
+        self.muted_notes = {note_moves.get(n, n) for n in self.muted_notes}
+        moved_swing = {note_moves[n]: s for n, s in self.swing_notes.items() if n in note_moves}
+        kept_swing = {n: s for n, s in self.swing_notes.items() if n not in note_moves}
+        self.swing_notes = kept_swing | moved_swing
+        return moved_hits
+
     def to_dict(self) -> dict:
         return {
             "name": self.name,
@@ -69,6 +84,20 @@ class Pattern:
     def __repr__(self) -> str:
         active = sorted(self.data.keys())
         return f"Pattern('{self.name}', ch={self.channel}, steps={self.steps}, active={active})"
+
+
+def drum_note_moves(old_map: dict[str, int], new_map: dict[str, int]) -> dict[int, int]:
+    """Return {old note: new note} for hits written under `old_map`.
+
+    A note shared by several sounds does not move while one of them still uses it.
+    If they all moved, the last one in `old_map` wins, as it does on playback.
+    """
+    kept_notes = {note for name, note in old_map.items() if new_map.get(name) == note}
+    return {
+        old_note: new_map[name]
+        for name, old_note in old_map.items()
+        if name in new_map and old_note not in kept_notes
+    }
 
 
 def remap_drum_notes(patterns: dict) -> None:

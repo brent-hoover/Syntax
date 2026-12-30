@@ -30,7 +30,7 @@ from core.helpers import (
     parse_note_list,
 )
 from core.midi_output import MidiOutput
-from core.pattern import Pattern
+from core.pattern import Pattern, drum_note_moves
 from core.synth_dispatch import SynthDispatcher
 from core.theory import (
     available_scales,
@@ -44,6 +44,8 @@ from core.theory import (
 from core.tracks import VALID_OUTPUTS, Track
 
 logger = logging.getLogger(__name__)
+
+MAX_MIDI_NOTE = 127
 
 
 @dataclass
@@ -1640,9 +1642,11 @@ class CommandInterface:
             self._emit("Usage: drummap <n> <note>  or  drummap reset")
             return
         if parts[0] == "reset":
+            old_map = dict(DRUM_MAP)
             DRUM_MAP.clear()
             DRUM_MAP.update(_GM_DRUM_DEFAULTS)
             self._emit("  ✓ Drum map reset to GM defaults")
+            self._move_drum_hits(drum_note_moves(old_map, DRUM_MAP))
             return
         if len(parts) == 1:
             name = parts[0].lower()
@@ -1661,33 +1665,23 @@ class CommandInterface:
         except ValueError as e:
             self._emit(f"  Error: {e}")
             return
-        old_note = DRUM_MAP.get(name)
+        if not 0 <= new_note <= MAX_MIDI_NOTE:
+            self._emit(f"  Error: note {new_note} is outside 0-{MAX_MIDI_NOTE}")
+            return
+        old_map = dict(DRUM_MAP)
         DRUM_MAP[name] = new_note
-        replace_notes = set()
-        if old_note is not None and old_note != new_note:
-            replace_notes.add(old_note)
-        gm = _GM_DRUM_DEFAULTS.get(name)
-        if gm is not None and gm != new_note:
-            replace_notes.add(gm)
-        moved = 0
-        for pat in self.seq.patterns.values():
-            if not self._is_drum_pattern(pat):
-                continue
-            for step in list(pat.data.keys()):
-                pat.data[step] = [
-                    (new_note, v, g) if n in replace_notes else (n, v, g)
-                    for n, v, g in pat.data[step]
-                ]
-                moved += sum(1 for n, _v, _g in pat.data[step] if n == new_note)
-            for old in replace_notes:
-                if old in pat.muted_notes:
-                    pat.muted_notes.discard(old)
-                    pat.muted_notes.add(new_note)
-                if old in pat.swing_notes:
-                    pat.swing_notes[new_note] = pat.swing_notes.pop(old)
+        note_moves = drum_note_moves(old_map, DRUM_MAP)
+        gm_note = _GM_DRUM_DEFAULTS.get(name)
+        if gm_note is not None and gm_note != new_note and gm_note not in old_map.values():
+            note_moves[gm_note] = new_note
         self._emit(f"  ✓ {name} → {new_note} ({self._note_name(new_note)})")
-        if moved:
-            self._emit(f"    Updated {moved} hit(s) in drum patterns")
+        self._move_drum_hits(note_moves)
+
+    def _move_drum_hits(self, note_moves: dict[int, int]) -> None:
+        drum_patterns = [p for p in self.seq.patterns.values() if self._is_drum_pattern(p)]
+        moved_hits = sum(pat.move_notes(note_moves) for pat in drum_patterns)
+        if moved_hits:
+            self._emit(f"    Updated {moved_hits} hit(s) in drum patterns")
 
     def _is_drum_pattern(self, pat: Pattern) -> bool:
         """True for patterns on MIDI channel 9 or assigned to a drum-instrument track."""

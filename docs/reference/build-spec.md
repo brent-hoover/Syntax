@@ -233,7 +233,7 @@ During playback, every CC lane on a pattern sends a CC on **every step**. The va
 | `tap <note> [vel=100] [track]` | Play one note now. Target track, in priority order: the argument, then the synth-mode track, then the rack-focused track, then auto-detect (a drum track whose kit has this sound, else any audio track). MIDI note-off is sent after 0.3 s, on channel `track.patch["channel"]` or 0. Emits `midi_out` with `pattern:"tap"`. |
 | `octave <element\|yamaha\|ableton>` / `octave` | Set the naming convention and save it to `settings.json`. |
 | `drums` | List drum aliases sorted by note. |
-| `drummap <name> <note>` / `drummap <name>` / `drummap reset` | Remap an alias. Also rewrites existing hits, `muted_notes`, and `swing_notes` in every ch-9 pattern. `reset` restores the GM defaults. |
+| `drummap <name> <note>` / `drummap <name>` / `drummap reset` | Remap an alias. Also rewrites existing hits, `muted_notes`, and `swing_notes` in every ch-9 pattern and every pattern on a drum-instrument track. Hits on a note another alias uses stay put. `reset` restores the GM defaults and moves hits back. |
 
 ### Macros
 `macro def <name> cmd1; cmd2; …` · `macro import <name> <file.txt>` · `macro list` · `macro show <name>` · `macro delete <name>` · `macro global <name>` · `macro local <name>` · `macro edit <name>`
