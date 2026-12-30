@@ -122,7 +122,7 @@ static/index.html, app.js, style.css
 - a MIDI number (`60`)
 - a drum alias (`kick`), looked up in `DRUM_MAP`
 - a list like `C3,E3,G3` places a chord (every note on every step)
-- If `snap` is on and a key is set, every parsed note is moved to the nearest note in the scale. Only commands that use the shared note parser get snapped: put, vel, remove, clear, replace, transpose filter, mute/solo note, swing note, tap, euclid and arp with explicit notes.
+- If `snap` is on and a key is set, each note to place or play is moved to the nearest note in the scale (the lower one of two equally near notes): put, the new note of replace, tap, euclid and arp with explicit notes. A note that selects existing hits is not snapped: vel, remove, clear, the old note of replace, transpose filter, mute/solo note, swing note.
 
 **Theory keyword**: `scale` can replace the notes in `euclid` and `arp`. It needs a key. It expands to one octave of the key's scale at octave 3.
 
@@ -205,13 +205,13 @@ Unless noted, a missing pattern prints `  Pattern '<n>' not found` and a missing
 | `arp <pat> <notes\|scale> <up\|down\|updown\|random>` | **Clears the pattern first**, then fills every step by cycling through the note sequence at vel 100. `updown` = notes followed by reversed(notes[1:-1]). |
 | `chord <pat> [steps] <symbol>` | pytheory chord at octave 3, added to the given steps, or to all steps if none are given. The second argument counts as steps if it contains a digit. |
 | `degree <pat> <steps> <1,3,5>` | Needs a key. Scale degrees start at 1 and wrap. They are assigned round-robin across the steps. |
-| `progression <pat> <I-IV-V-I> <Cmaj\|Amin>` | **Clears the pattern first**, then splits the steps evenly between the chords (the first chords get the leftover steps). Octave 3. |
+| `progression <pat> <I-IV-V-I> <Cmaj\|Amin>` | **Clears the pattern first**, then splits the steps evenly between the chords (the first chords get the leftover steps). An error if there are more chords than steps. Octave 3. |
 | `swing <pat> <0-100> [note]` | Swing for the pattern, or for one note (0 removes the per-note override). Must be an integer. |
 
 ### Theory / global (category `other`)
 | Command | Behaviour |
 |---|---|
-| `key <root> <scale>` / `key off` / `key` | Set, clear, or show the global key. The scale must be in pytheory's list. |
+| `key <root> <scale>` / `key off` / `key` | Set, clear, or show the global key. The root is a note name without an octave (`C`, `f#`, `Bb`). The scale must be in pytheory's list. |
 | `snap on\|off` / `snap` | Snap `put` notes to the scale. Turning it on needs a key. |
 | `identify <pat>` | Collect the unique notes in the pattern, then name the chord with pytheory. |
 

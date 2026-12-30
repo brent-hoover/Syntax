@@ -1096,6 +1096,19 @@ class TestKeyCommand:
         assert chat.seq.key_root == "E"
         assert chat.seq.key_scale == "minor"
 
+    @pytest.mark.parametrize("root", ["H", "C4"])
+    def test_invalid_root_keeps_the_current_key(self, chat, root):
+        run(chat, "key D dorian")
+        out = run(chat, f"key {root} major")
+        assert out == [f"  Error: key root must be like C, F# or Bb, got '{root}'"]
+        assert (chat.seq.key_root, chat.seq.key_scale) == ("D", "dorian")
+
+    def test_lower_case_root_works_with_degree(self, chat):
+        run(chat, "new bass 4 0")
+        assert run(chat, "key bb major") == ["  ✓ Key set to Bb major"]
+        run(chat, "degree bass 0 1")
+        assert chat.seq.patterns["bass"].data[0] == [(58, 100, 1)]
+
 
 class TestDegreeCommand:
     def test_degree_places_notes(self, chat):
@@ -1154,6 +1167,45 @@ class TestSnapCommand:
         notes_at_0 = [n for n, _v, _g in pat.data.get(0, [])]
         assert notes_at_0[0] == 49  # C#3 unchanged
 
+    @pytest.fixture()
+    def snapping_chat(self, chat):
+        """Hold 60 and 61 on step 0; F major has 60 but not 61."""
+        run(chat, "new bass 4 0")
+        run(chat, "put bass 0 60,61")
+        run(chat, "key F major")
+        run(chat, "snap on")
+        return chat
+
+    def test_put_keeps_a_note_that_is_in_the_scale(self, snapping_chat):
+        run(snapping_chat, "put bass 1 60")
+        assert snapping_chat.seq.patterns["bass"].data[1] == [(60, 100, 1)]
+
+    @pytest.mark.parametrize(
+        ("line", "hits"),
+        [
+            ("remove bass 0 61", [(60, 100, 1)]),
+            ("clear bass 0 61", [(60, 100, 1)]),
+            ("vel bass 0 61 50", [(60, 100, 1), (61, 50, 1)]),
+            ("transpose bass 61 +1", [(60, 100, 1), (62, 100, 1)]),
+            ("replace bass 61 64", [(60, 100, 1), (64, 100, 1)]),
+        ],
+    )
+    def test_commands_change_the_note_they_name(self, snapping_chat, line, hits):
+        run(snapping_chat, line)
+        assert snapping_chat.seq.patterns["bass"].data[0] == hits
+
+    def test_mute_solo_and_swing_use_the_note_they_name(self, snapping_chat):
+        pattern = snapping_chat.seq.patterns["bass"]
+        run(snapping_chat, "mute bass 61")
+        assert pattern.muted_notes == {61}
+        run(snapping_chat, "solo bass 61")
+        assert pattern.muted_notes == {60}
+        run(snapping_chat, "swing bass 50 61")
+        assert pattern.swing_notes == {61: 50}
+
+    def test_put_rejects_an_invalid_note_instead_of_snapping_it(self, snapping_chat):
+        assert run(snapping_chat, "put bass 1 128") == ["  Error: note 128 is outside 0-127"]
+
 
 class TestIdentifyCommand:
     def test_identify_chord(self, chat):
@@ -1190,6 +1242,18 @@ class TestProgressionCommand:
         notes_first = {n for n, _v, _g in pat.data.get(0, [])}
         notes_second = {n for n, _v, _g in pat.data.get(8, [])}
         assert notes_first != notes_second
+
+    def test_progression_that_does_not_fit_changes_nothing(self, chat):
+        run(chat, "new bass 2 0")
+        run(chat, "put bass 0 60")
+        out = run(chat, "progression bass I-IV-V-I Cmaj")
+        assert out == ["  Error: 4 chords do not fit in the 2 steps of 'bass'"]
+        assert chat.seq.patterns["bass"].data == {0: [(60, 100, 1)]}
+
+    def test_progression_with_one_step_per_chord(self, chat):
+        run(chat, "new bass 4 0")
+        run(chat, "progression bass I-IV-V-I Cmaj")
+        assert [chat.seq.patterns["bass"].data[s][0][0] for s in range(4)] == [48, 53, 55, 48]
 
     def test_progression_no_args(self, chat):
         out = run(chat, "progression")

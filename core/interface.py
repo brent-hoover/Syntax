@@ -43,6 +43,7 @@ from core.theory import (
     chord_notes,
     degree_to_midi,
     identify_notes,
+    parse_key_root,
     progression_chords,
     scale_notes,
     snap_to_scale,
@@ -371,17 +372,23 @@ class CommandInterface:
         return midi_to_note_name(midi_num, self.seq.octave_offset)
 
     def _parse_notes(self, text: str) -> list[int]:
-        """Return the notes to place or play: at least one, all of them valid in MIDI."""
+        """Return the notes to place or play, snapped to the key if snap is on.
+
+        There is at least one, and all of them are valid in MIDI.
+        """
         notes = self._read_notes(text)
         for note in notes:
             if not 0 <= note <= MAX_MIDI_NOTE:
                 raise InvalidArgumentError(f"note {note} is outside 0-{MAX_MIDI_NOTE}")
+        if self.seq.snap_enabled and self.seq.key_root and self.seq.key_scale:
+            return [snap_to_scale(n, self.seq.key_root, self.seq.key_scale) for n in notes]
         return notes
 
     def _parse_note_selector(self, text: str) -> int:
         """Return the note whose existing hits a command changes.
 
-        Any number is allowed, so that an invalid note from a session file can be removed.
+        It is not snapped, because the hits can be older than the key. Any number is
+        allowed, so that an invalid note from a session file can be removed.
         """
         return self._read_notes(text)[0]
 
@@ -389,8 +396,6 @@ class CommandInterface:
         notes = parse_note_list(text, self.seq.octave_offset)
         if not notes:
             raise InvalidArgumentError(f"no notes in {text!r}")
-        if self.seq.snap_enabled and self.seq.key_root and self.seq.key_scale:
-            notes = [snap_to_scale(n, self.seq.key_root, self.seq.key_scale) for n in notes]
         return notes
 
     @staticmethod
@@ -983,7 +988,7 @@ class CommandInterface:
         if len(parts) < 2:
             self._emit("Usage: key <root> <scale> | key off")
             return
-        root, scale_name = parts[0], parts[1].lower()
+        root, scale_name = parse_key_root(parts[0]), parts[1].lower()
 
         if scale_name not in available_scales():
             self._emit(f"  Unknown scale '{scale_name}'. Try: major, minor, dorian, ...")
@@ -1095,6 +1100,10 @@ class CommandInterface:
         if not chords:
             self._emit("  Could not parse progression.")
             return
+        if len(chords) > pat.steps:
+            raise InvalidArgumentError(
+                f"{len(chords)} chords do not fit in the {pat.steps} steps of '{pat_name}'"
+            )
         steps_per_chord = pat.steps // len(chords)
         remainder = pat.steps % len(chords)
         pat.clear()
