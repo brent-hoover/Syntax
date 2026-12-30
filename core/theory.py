@@ -68,9 +68,10 @@ def parse_key_root(text: str) -> str:
 
     An octave is not allowed, because `scale_notes` adds its own.
     """
-    if not _KEY_ROOT.fullmatch(text):
+    root = text.replace("♯", "#").replace("♭", "b")
+    if not _KEY_ROOT.fullmatch(root):
         raise InvalidArgumentError(f"key root must be like C, F# or Bb, got {text!r}")
-    return text[0].upper() + text[1:]
+    return root[0].upper() + root[1:]
 
 
 def available_scales() -> list[str]:
@@ -94,7 +95,7 @@ def progression_chords(numerals: str, key_str: str, octave: int = 3) -> list[lis
         root, mode = key_str[:-3], "major"
     else:
         root, mode = key_str, "major"
-    key = Key(root, mode)
+    key = Key(parse_key_root(root), mode)
     numeral_list = [n.strip() for n in numerals.split("-")]
     chords = key.progression(*numeral_list)
     result = []

@@ -1250,6 +1250,14 @@ class TestProgressionCommand:
         assert out == ["  Error: 4 chords do not fit in the 2 steps of 'bass'"]
         assert chat.seq.patterns["bass"].data == {0: [(60, 100, 1)]}
 
+    @pytest.mark.parametrize("key", ["C4maj", "Hmaj"])
+    def test_progression_with_an_invalid_key_changes_nothing(self, chat, key):
+        run(chat, "new bass 4 0")
+        run(chat, "put bass 0 60")
+        out = run(chat, f"progression bass I-V {key}")
+        assert out == [f"  Error: key root must be like C, F# or Bb, got '{key[:-3]}'"]
+        assert chat.seq.patterns["bass"].data == {0: [(60, 100, 1)]}
+
     def test_progression_with_one_step_per_chord(self, chat):
         run(chat, "new bass 4 0")
         run(chat, "progression bass I-IV-V-I Cmaj")

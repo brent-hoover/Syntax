@@ -387,8 +387,8 @@ class CommandInterface:
     def _parse_note_selector(self, text: str) -> int:
         """Return the note whose existing hits a command changes.
 
-        It is not snapped, because the hits can be older than the key. Any number is
-        allowed, so that an invalid note from a session file can be removed.
+        It is not snapped, because the hits can be older than the key. Numbers above
+        127 are allowed, so that an invalid note from a session file can be removed.
         """
         return self._read_notes(text)[0]
 

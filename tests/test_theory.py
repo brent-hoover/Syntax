@@ -113,7 +113,16 @@ class TestSnapToScale:
 
 class TestParseKeyRoot:
     @pytest.mark.parametrize(
-        ("text", "root"), [("C", "C"), ("c", "C"), ("f#", "F#"), ("Bb", "Bb"), ("bb", "Bb")]
+        ("text", "root"),
+        [
+            ("C", "C"),
+            ("c", "C"),
+            ("f#", "F#"),
+            ("Bb", "Bb"),
+            ("bb", "Bb"),
+            ("F♯", "F#"),
+            ("B♭", "Bb"),
+        ],
     )
     def test_accepts_note_names(self, text, root):
         assert parse_key_root(text) == root
