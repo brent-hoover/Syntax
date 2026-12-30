@@ -127,7 +127,7 @@ class TestParseKeyRoot:
     def test_accepts_note_names(self, text, root):
         assert parse_key_root(text) == root
 
-    @pytest.mark.parametrize("text", ["H", "C4", "Am", "", "C##", "#"])
+    @pytest.mark.parametrize("text", ["H", "C4", "Am", "", "C##", "#", "♭"])
     def test_rejects_other_text(self, text):
         with pytest.raises(InvalidArgumentError) as error:
             parse_key_root(text)

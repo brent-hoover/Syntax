@@ -1258,6 +1258,14 @@ class TestProgressionCommand:
         assert out == [f"  Error: key root must be like C, F# or Bb, got '{key[:-3]}'"]
         assert chat.seq.patterns["bass"].data == {0: [(60, 100, 1)]}
 
+    def test_progression_with_notes_outside_the_midi_range_changes_nothing(self, chat):
+        # pytheory reads "C" as the Roman numeral for 100
+        run(chat, "new bass 4 0")
+        run(chat, "put bass 0 60")
+        out = run(chat, "progression bass C Cmaj")
+        assert len(out) == 1 and "is outside 0-127" in out[0]
+        assert chat.seq.patterns["bass"].data == {0: [(60, 100, 1)]}
+
     def test_progression_with_one_step_per_chord(self, chat):
         run(chat, "new bass 4 0")
         run(chat, "progression bass I-IV-V-I Cmaj")

@@ -6,7 +6,7 @@ from pytheory import Chord, Key, Tone, TonedScale
 
 from core.arguments import InvalidArgumentError
 
-_KEY_ROOT = re.compile(r"[A-Ga-g][#b]?")
+_KEY_ROOT = re.compile(r"[A-Ga-g][#b♯♭]?")
 
 
 def chord_notes(symbol: str, octave: int = 3) -> list[int]:
@@ -68,10 +68,9 @@ def parse_key_root(text: str) -> str:
 
     An octave is not allowed, because `scale_notes` adds its own.
     """
-    root = text.replace("♯", "#").replace("♭", "b")
-    if not _KEY_ROOT.fullmatch(root):
+    if not _KEY_ROOT.fullmatch(text):
         raise InvalidArgumentError(f"key root must be like C, F# or Bb, got {text!r}")
-    return root[0].upper() + root[1:]
+    return text[0].upper() + text[1:].replace("♯", "#").replace("♭", "b")
 
 
 def available_scales() -> list[str]:

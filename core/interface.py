@@ -377,12 +377,16 @@ class CommandInterface:
         There is at least one, and all of them are valid in MIDI.
         """
         notes = self._read_notes(text)
-        for note in notes:
-            if not 0 <= note <= MAX_MIDI_NOTE:
-                raise InvalidArgumentError(f"note {note} is outside 0-{MAX_MIDI_NOTE}")
+        self._require_midi_notes(notes)
         if self.seq.snap_enabled and self.seq.key_root and self.seq.key_scale:
             return [snap_to_scale(n, self.seq.key_root, self.seq.key_scale) for n in notes]
         return notes
+
+    @staticmethod
+    def _require_midi_notes(notes: list[int]) -> None:
+        for note in notes:
+            if not 0 <= note <= MAX_MIDI_NOTE:
+                raise InvalidArgumentError(f"note {note} is outside 0-{MAX_MIDI_NOTE}")
 
     def _parse_note_selector(self, text: str) -> int:
         """Return the note whose existing hits a command changes.
@@ -1104,6 +1108,8 @@ class CommandInterface:
             raise InvalidArgumentError(
                 f"{len(chords)} chords do not fit in the {pat.steps} steps of '{pat_name}'"
             )
+        for chord_midi in chords:
+            self._require_midi_notes(chord_midi)
         steps_per_chord = pat.steps // len(chords)
         remainder = pat.steps % len(chords)
         pat.clear()
