@@ -10,6 +10,7 @@ import logging
 
 import numpy as np
 
+from audio.sample_playback import playhead_positions, read_interpolated
 from audio.synths.drum.engines import DrumEngine
 from audio.voice import Voice
 
@@ -72,20 +73,12 @@ class SampleEngine(DrumEngine):
             self._done = True
             return np.zeros(frames, dtype=np.float32)
 
-        out = np.zeros(frames, dtype=np.float32)
-        total = len(self._data)
-
-        for i in range(frames):
-            ph = self._playhead
-            if ph >= total - 1:
-                self._done = True
-                break
-
-            idx0 = int(ph)
-            idx1 = min(idx0 + 1, total - 1)
-            frac = ph - idx0
-            sample = self._data[idx0] + frac * (self._data[idx1] - self._data[idx0])
-            out[i] = sample * self.amplitude
-            self._playhead += self._inc
-
-        return out.astype(np.float32)
+        last_index = len(self._data) - 1
+        positions = playhead_positions(self._playhead, self._inc, frames + 1)
+        self._playhead = float(positions[-1])
+        sounding = np.count_nonzero(positions[:-1] < last_index)
+        if sounding < frames:
+            self._done = True
+        return self._to_block(
+            read_interpolated(self._data, positions[:sounding], last_index), frames
+        )
