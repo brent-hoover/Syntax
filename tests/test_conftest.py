@@ -3,7 +3,6 @@
 import os
 import subprocess
 import sys
-import time
 from urllib.error import URLError
 from urllib.request import urlopen
 
@@ -68,6 +67,15 @@ async def crashing_app(scope, receive, send):
         os._exit(3)
 
 
+async def app_crashing_on_shutdown(scope, receive, send):
+    """Start normally, then kill the server process when it is asked to stop."""
+    await receive()
+    await send({"type": "lifespan.startup.complete"})
+    await receive()
+    print("crashed on shutdown", flush=True)
+    os._exit(3)
+
+
 def test_servers_running_at_the_same_time_have_their_own_urls(tmp_path):
     application = "tests.test_conftest:responding_app"
     with (
@@ -84,11 +92,17 @@ def test_server_that_exits_after_startup_fails_with_its_output(tmp_path):
     with (
         pytest.raises(RuntimeError, match=r"exited with code 3(.|\n)*crashed on request"),
         run_server("tests.test_conftest:crashing_app", tmp_path / "server.log") as url,
+        pytest.raises((URLError, ConnectionError)),
     ):
-        with pytest.raises((URLError, ConnectionError)):
-            urlopen(url, timeout=5)
-        # The connection closes slightly before the exit status is available.
-        time.sleep(1)
+        urlopen(url, timeout=5)
+
+
+def test_server_that_fails_while_stopping_fails_with_its_output(tmp_path):
+    with (
+        pytest.raises(RuntimeError, match=r"exited with code 3(.|\n)*crashed on shutdown"),
+        run_server("tests.test_conftest:app_crashing_on_shutdown", tmp_path / "server.log"),
+    ):
+        pass
 
 
 def test_uvicorn_settings_in_the_environment_are_ignored(tmp_path, monkeypatch):

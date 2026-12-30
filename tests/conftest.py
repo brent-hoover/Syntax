@@ -2,6 +2,7 @@
 
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -40,9 +41,12 @@ def run_server(application: str, output_path: Path) -> Generator[str]:
         )
     try:
         yield wait_for_server_url(process, output_path)
-        _raise_if_exited(process, output_path)
     finally:
-        _stop(process)
+        exit_code = _stop(process)
+    # Uvicorn shuts down on SIGTERM and then ends with that signal. Any other code means
+    # that the server had already failed by itself.
+    if exit_code != -signal.SIGTERM:
+        raise _exited_error(exit_code, output_path)
 
 
 def wait_for_server_url(
@@ -57,7 +61,9 @@ def wait_for_server_url(
     """
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
-        _raise_if_exited(process, output_path)
+        exit_code = process.poll()
+        if exit_code is not None:
+            raise _exited_error(exit_code, output_path)
         announced = ANNOUNCED_URL.search(output_path.read_text())
         if announced:
             return announced[1]
@@ -77,18 +83,18 @@ def _environment_without_uvicorn_settings() -> dict[str, str]:
     }
 
 
-def _raise_if_exited(process: subprocess.Popen[bytes], output_path: Path) -> None:
-    exit_code = process.poll()
-    if exit_code is not None:
-        raise RuntimeError(
-            f"UI test server exited with code {exit_code}. Output:\n{output_path.read_text()}"
-        )
+def _exited_error(exit_code: int, output_path: Path) -> RuntimeError:
+    return RuntimeError(
+        f"UI test server exited with code {exit_code}. Output:\n{output_path.read_text()}"
+    )
 
 
-def _stop(process: subprocess.Popen[bytes]) -> None:
+def _stop(process: subprocess.Popen[bytes]) -> int:
+    """Stop the server if it is still running and return its exit code."""
     process.terminate()
     try:
-        process.wait(timeout=SERVER_SHUTDOWN_TIMEOUT_SECONDS)
+        return process.wait(timeout=SERVER_SHUTDOWN_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait()
+        raise
