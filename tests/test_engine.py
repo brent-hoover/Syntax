@@ -1,7 +1,7 @@
 """Tests for Sequencer playback through an injected MIDI output."""
 
 import threading
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -626,9 +626,61 @@ def test_audio_notes_carry_the_times_of_their_steps(monkeypatch):
     assert note_off_times == pytest.approx([step * STEP_SECONDS for step in range(1, 4)])
 
 
-def test_stop_releases_audio_notes_at_once(sequencer):
-    """Without a due time the engine also discards a note that has not started."""
+@pytest.mark.parametrize("wake_delay", [0.001, 0.004])
+def test_wake_up_delay_does_not_change_the_length_of_an_audio_note(monkeypatch, wake_delay):
+    """With this swing the gate ends 2.5 ms after a step, so it has not ended on that step."""
+    clock = SimulatedTime(last_step=4, wake_delay=wake_delay)
+    start = clock.now
+    audio = MagicMock()
+    sequencer = Sequencer(FakeMidiOutput())
+    sequencer.audio = audio
+    sequencer.audio_active_notes = [(42, "kit", start + 2 * STEP_SECONDS + 0.0025)]
+    sequencer.add_listener(clock.stop_after_last_step)
+    monkeypatch.setattr("core.engine.time", clock)
+    sequencer._run(clock)
+    [note_off] = audio.note_off.call_args_list
+    assert note_off.kwargs["due_time"] - start == pytest.approx(3 * STEP_SECONDS)
+
+
+def test_stop_cancels_scheduled_audio_before_releasing_held_notes(sequencer):
     sequencer.audio = MagicMock()
     sequencer.audio_active_notes = [(42, "kit", 1.0)]
     sequencer._all_notes_off()
-    sequencer.audio.note_off.assert_called_once_with(42, "kit")
+    assert sequencer.audio.mock_calls == [
+        call.cancel_scheduled_notes(),
+        call.note_off(42, "kit", due_time=None),
+    ]
+
+
+def test_song_end_lets_audio_notes_last_until_the_end(monkeypatch):
+    """The last hits are still to be heard when the song ends, so they are not cancelled."""
+    clock = SimulatedTime(last_step=100)
+    start = clock.now
+    audio = MagicMock()
+    sequencer = Sequencer(FakeMidiOutput())
+    sequencer.audio = audio
+    sequencer.tracks["kit"] = Track("kit", output="audio", instrument="drum")
+    pattern = add_pattern(sequencer, name="beat", steps=2)
+    pattern.track = "kit"
+    pattern.data = {1: [(42, 100, 4)]}
+    sequencer.arrangement.measure_steps = 2
+    sequencer.arrangement.clips = {0: {"kit": Clip("beat")}}
+    sequencer.song_mode = True
+    sequencer.playing = True
+    monkeypatch.setattr("core.engine.time", clock)
+    sequencer._run(clock)
+    [note_off] = audio.note_off.call_args_list
+    assert note_off.kwargs["due_time"] - start == pytest.approx(2 * STEP_SECONDS)
+    audio.cancel_scheduled_notes.assert_not_called()
+
+
+def test_panic_does_not_release_a_note_that_it_did_not_cancel(sequencer):
+    """Released before its delayed start, a note would then sound without end."""
+    sequencer.audio = MagicMock()
+    sequencer.audio.cancel_scheduled_notes.side_effect = lambda: (
+        sequencer.audio_active_notes.append((38, "kit", 2.0))
+    )
+    sequencer.audio_active_notes = [(42, "kit", 1.0)]
+    sequencer._all_notes_off()
+    sequencer.audio.note_off.assert_called_once_with(42, "kit", due_time=None)
+    assert sequencer.audio_active_notes == [(38, "kit", 2.0)]

@@ -52,14 +52,12 @@ class _ReadyNote:
     event: NoteEvent
     voice: Voice | None  # None for a note-off
 
-    def is_waiting_note_on(self, note: int, track_name: str) -> bool:
-        """True for a note-on of this note that is held back until its due time."""
-        return (
-            self.voice is not None
-            and self.event.due_time is not None
-            and self.event.note == note
-            and self.event.track_name == track_name
-        )
+
+@dataclass
+class _ScheduleCancellation:
+    """Ends what the notes queued before it on this track have scheduled."""
+
+    track_name: str
 
 
 def _snapshot_patch(patch: dict) -> dict:
@@ -77,17 +75,21 @@ def _snapshot_patch(patch: dict) -> dict:
 class _TrackVoiceBuilder:
     """Prepares one track's note events, in order, on a thread of its own."""
 
-    def __init__(self, track_name: str, prepare: Callable[[NoteEvent], None]) -> None:
+    def __init__(
+        self, track_name: str, prepare: Callable[[NoteEvent | _ScheduleCancellation], None]
+    ) -> None:
         self._prepare = prepare
         # None wakes the thread so it can exit
-        self._note_events: queue.SimpleQueue[NoteEvent | None] = queue.SimpleQueue()
+        self._note_events: queue.SimpleQueue[NoteEvent | _ScheduleCancellation | None] = (
+            queue.SimpleQueue()
+        )
         self._is_cancelled = False
         self._thread = threading.Thread(
             target=self._run, name=f"voice-builder-{track_name}", daemon=True
         )
         self._thread.start()
 
-    def enqueue(self, event: NoteEvent) -> None:
+    def enqueue(self, event: NoteEvent | _ScheduleCancellation) -> None:
         self._note_events.put(event)
 
     def cancel(self) -> None:
@@ -126,7 +128,9 @@ class AudioEngine:
         self._voice_factories: dict[str, type[Voice]] = {}
         self._voices: list[Voice] = []
         self._voice_builders: dict[str, _TrackVoiceBuilder] = {}
-        self._ready_notes: queue.SimpleQueue[_ReadyNote] = queue.SimpleQueue()
+        self._ready_notes: queue.SimpleQueue[_ReadyNote | _ScheduleCancellation] = (
+            queue.SimpleQueue()
+        )
         # Taken from _ready_notes, but due in a later block. Only the callback uses it.
         self._waiting_notes: list[_ReadyNote] = []
         # From a note's due time to the device time at which it is heard. It also converts
@@ -174,9 +178,19 @@ class AudioEngine:
         """Push a note-off event. Velocity 0 signals release.
 
         `due_time` delays it as it does a note-on, which keeps the note's length. Without
-        one the note is released at once, and is discarded if it has yet to start.
+        one the note is released as soon as possible.
         """
         self._enqueue(NoteEvent(note=note, velocity=0, track_name=track_name, due_time=due_time))
+
+    def cancel_scheduled_notes(self) -> None:
+        """Discard notes still waiting for their due time; release those waiting to end.
+
+        Notes played without a due time are not affected.
+        """
+        with self._lock:
+            for track_name, builder in self._voice_builders.items():
+                # Behind the track's notes, so that it also covers one still being built
+                builder.enqueue(_ScheduleCancellation(track_name))
 
     def _enqueue(self, event: NoteEvent) -> None:
         """Pass the event to its track's voice builder, unless the engine is stopped."""
@@ -191,8 +205,11 @@ class AudioEngine:
 
     # ── Voice construction (runs on voice builder threads) ────────────────
 
-    def _prepare_event(self, event: NoteEvent) -> None:
-        """Hand the callback the note, with its finished voice if it is a note-on."""
+    def _prepare_event(self, event: NoteEvent | _ScheduleCancellation) -> None:
+        """Hand the callback the event, with its finished voice if it is a note-on."""
+        if isinstance(event, _ScheduleCancellation):
+            self._ready_notes.put(event)
+            return
         if event.velocity == 0:
             self._ready_notes.put(_ReadyNote(event, voice=None))
             return
@@ -261,14 +278,20 @@ class AudioEngine:
                 ready_note = self._ready_notes.get_nowait()
             except queue.Empty:
                 return
+            if isinstance(ready_note, _ScheduleCancellation):
+                self._cancel_waiting_notes(ready_note.track_name)
+            else:
+                self._waiting_notes.append(ready_note)
+
+    def _cancel_waiting_notes(self, track_name: str) -> None:
+        still_waiting = []
+        for ready_note in self._waiting_notes:
             event = ready_note.event
-            if ready_note.voice is None and event.due_time is None:
-                self._waiting_notes = [
-                    waiting
-                    for waiting in self._waiting_notes
-                    if not waiting.is_waiting_note_on(event.note, event.track_name)
-                ]
-            self._waiting_notes.append(ready_note)
+            if event.track_name != track_name or event.due_time is None:
+                still_waiting.append(ready_note)
+            elif ready_note.voice is None:
+                self._apply_note(ready_note)
+        self._waiting_notes = still_waiting
 
     def _take_notes_for_block(
         self, block_due_time: float | None, frames: int
@@ -292,7 +315,9 @@ class AudioEngine:
         """Frames from the block's start to the note. 0 if it is late or cannot be timed."""
         if due_time is None or block_due_time is None:
             return 0
-        return max(0, round((due_time - block_due_time) * SAMPLE_RATE))
+        frames_until_due = (due_time - block_due_time) * SAMPLE_RATE
+        # Also 0 for NaN, which `bpm nan` causes; rounding it would raise and end the audio
+        return round(frames_until_due) if frames_until_due > 0 else 0
 
     def _mix_voices(self, outdata: np.ndarray) -> None:
         """Add the next len(outdata) frames of every voice, and drop finished voices."""

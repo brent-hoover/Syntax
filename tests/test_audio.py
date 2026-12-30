@@ -628,15 +628,35 @@ class TestHitTiming:
         first, _ = sounding_samples(device.play_block())
         assert first == 0
 
-    def test_immediate_note_off_discards_a_hit_that_has_not_started(self, engine, device):
+    def test_cancelling_discards_hits_that_have_not_started(self, engine, device):
         engine.note_on(42, 100, "kit", due_time=device.due_time_of(1000))
-        engine.note_on(42, 100, "bass", due_time=device.due_time_of(1000))
+        engine.cancel_scheduled_notes()
+        engine.note_on(36, 100, "kit")
         finish_building(engine)
+        device.play_blocks(5)
+        assert [voice.note for voice in engine._voices] == [36]
+
+    def test_cancelling_releases_a_note_whose_end_was_scheduled(self, engine, device):
+        engine.note_on(42, 100, "kit", due_time=device.due_time_of(300))
+        engine.note_off(42, "kit", due_time=device.due_time_of(1300))
+        # Not finish_building, which ends the builder that has to pass on the cancellation
+        TestVoiceBuilder._wait_until(lambda: engine._ready_notes.qsize() == 2)
         device.play_block()
-        engine.note_off(42, "kit")
+        engine.cancel_scheduled_notes()
         finish_building(engine)
-        device.play_blocks(4)
-        assert [voice.track_name for voice in engine._voices] == ["bass"]
+        assert not device.play_block().any()
+
+    def test_cancelling_leaves_a_note_without_a_due_time_sounding(self, engine, device):
+        engine.note_on(42, 100, "kit")
+        engine.cancel_scheduled_notes()
+        finish_building(engine)
+        assert device.play_block().all()
+
+    def test_hit_with_an_unusable_due_time_starts_at_the_next_block(self, engine, device):
+        """`bpm nan` is accepted; an error in the callback would end all audio."""
+        engine.note_on(42, 100, "kit", due_time=float("nan"))
+        finish_building(engine)
+        assert device.play_block().all()
 
     def test_engine_stop_discards_hits_that_have_not_started(self, engine, device, monkeypatch):
         engine.note_on(42, 100, "kit", due_time=device.due_time_of(1000))
