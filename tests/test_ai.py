@@ -134,7 +134,9 @@ class TestFileAccessRefused:
     def test_preset_cannot_be_saved(self, chat, tmp_path, tool_name):
         chat.handle("mktrack lead audio")
         chat.handle("instrument lead sine")
-        chat.handle("synth lead")
+        # Rack focus routes a bare `preset` to the track, as synth mode does, without playback.
+        chat.handle("view rack")
+        chat.handle("focus lead")
 
         with patch("core.synth_dispatch.PRESETS_DIR", tmp_path):
             args = "save stolen" if tool_name == "seq_preset" else "preset save stolen"
