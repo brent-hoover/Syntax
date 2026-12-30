@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-from audio.engine import AudioEngine
+from audio.engine import MAX_VOICES, AudioEngine
 from audio.synths.sampler import SamplerVoice
 from audio.synths.sine import SineVoice
 from audio.synths.subtr import SubtractiveVoice
@@ -47,10 +47,20 @@ def sequencer():
     return ci
 
 
+def start_engine_without_device() -> AudioEngine:
+    """A started engine whose stream is faked, so tests drive the callback themselves."""
+    with patch("sounddevice.OutputStream"):
+        engine = AudioEngine()
+        engine.start()
+    return engine
+
+
 def render_pending_notes(engine: AudioEngine) -> None:
-    """Build voices for all queued notes on this thread, then run one callback."""
-    engine._note_events.put(None)
-    engine._build_voices()
+    """Let every voice builder finish its queued notes, then run one callback."""
+    for builder in engine._voice_builders.values():
+        builder._note_events.put(None)
+        builder._thread.join(timeout=2.0)
+    engine._voice_builders.clear()
     engine._callback(np.zeros((256, 2), dtype=np.float32), 256, None, None)
 
 
@@ -211,8 +221,7 @@ class TestAudioEngine:
     """Tests use the callback directly to avoid needing a real audio device."""
 
     def _engine(self) -> AudioEngine:
-        """Return an AudioEngine without starting the sounddevice stream."""
-        return AudioEngine()
+        return start_engine_without_device()
 
     def test_start_stop(self):
         """start/stop lifecycle — patches the real sounddevice stream."""
@@ -266,12 +275,11 @@ class TestAudioEngine:
         render_pending_notes(engine)
         engine.note_off(60, "bass")
         render_pending_notes(engine)
-        assert [voice._released for voice in engine._voices] == [True, False]
+        released_by_track = {voice.track_name: voice._released for voice in engine._voices}
+        assert released_by_track == {"bass": True, "lead": False}
 
     def test_voice_stealing(self):
         """When pool is full, oldest voice is stolen rather than note dropped."""
-        from audio.engine import MAX_VOICES
-
         engine = self._engine()
         engine.register("test", SineVoice)
         for note in range(MAX_VOICES + 5):
@@ -293,12 +301,9 @@ class TestVoiceBuilder:
 
     @pytest.fixture()
     def engine(self):
-        """A started engine whose stream is faked, so tests drive the callback themselves."""
-        with patch("sounddevice.OutputStream"):
-            engine = AudioEngine()
-            engine.start()
-            yield engine
-            engine.stop()
+        engine = start_engine_without_device()
+        yield engine
+        engine.stop()
 
     @staticmethod
     def _render_until(engine: AudioEngine, is_reached) -> None:
@@ -353,11 +358,66 @@ class TestVoiceBuilder:
         assert [voice.note for voice in engine._voices] == [62]
         assert "track 'broken'" in caplog.text
 
+    def test_slow_build_does_not_hold_up_other_tracks(self, engine):
+        """While one track loads a sample, a note sounding on another can still end."""
+        may_finish_building = threading.Event()
+
+        class SlowVoice(SineVoice):
+            def __init__(self, *args) -> None:
+                may_finish_building.wait(timeout=5.0)
+                super().__init__(*args)
+
+        engine.register("slow", SlowVoice)
+        engine.register("test", SineVoice)
+        engine.note_on(60, 100, "test", patch={"release": 1.0})
+        self._render_until(engine, lambda: engine._voices)
+        engine.note_on(60, 100, "slow")
+        engine.note_off(60, "test")
+        try:
+            self._render_until(engine, lambda: engine._voices[0]._released)
+        finally:
+            may_finish_building.set()
+
+    def test_stop_skips_voices_not_yet_being_built(self, engine):
+        """stop() waits for the build in progress, not for the whole backlog."""
+        build_started = threading.Event()
+        may_finish_building = threading.Event()
+        built_notes = []
+
+        class SlowVoice(SineVoice):
+            def __init__(self, note, *args) -> None:
+                built_notes.append(note)
+                build_started.set()
+                may_finish_building.wait(timeout=2.0)
+                super().__init__(note, *args)
+
+        engine.register("test", SlowVoice)
+        engine.note_on(60, 100, "test")
+        engine.note_on(62, 100, "test")
+        assert build_started.wait(timeout=2.0)
+        stopping = threading.Thread(target=engine.stop)
+        stopping.start()
+        # Let stop() reach its wait on the build in progress before that build ends
+        stopping.join(timeout=0.05)
+        may_finish_building.set()
+        stopping.join(timeout=2.0)
+        assert built_notes == [60]
+
+    def test_silent_voice_does_not_steal_from_a_full_pool(self, engine):
+        engine.register("test", SineVoice)
+        for note in range(MAX_VOICES):
+            engine.note_on(note, 100, "test")
+        self._render_until(engine, lambda: len(engine._voices) == MAX_VOICES)
+        sounding_voices = list(engine._voices)
+        engine._start_voice(SamplerVoice(60, 100))
+        assert engine._voices == sounding_voices
+
     def test_notes_pending_at_stop_do_not_sound_after_restart(self, engine):
         engine.register("test", SineVoice)
         engine.note_on(60, 100, "test")
         engine.stop()
-        engine.start()
+        with patch("sounddevice.OutputStream"):
+            engine.start()
         engine.note_on(62, 100, "test")
         self._render_until(engine, lambda: engine._voices)
         assert [voice.note for voice in engine._voices] == [62]
@@ -627,7 +687,7 @@ class TestSamplerVoice:
         """A sampler note with nothing to play must not occupy a voice slot."""
         from audio.synths.sampler import SamplerVoice
 
-        engine = AudioEngine()
+        engine = start_engine_without_device()
         engine.register("pad", SamplerVoice)
         for _ in range(3):
             engine.note_on(60, 100, "pad", patch={"file": filepath})

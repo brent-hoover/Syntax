@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -33,14 +34,43 @@ class NoteEvent:
     patch: dict | None = None  # snapshot of track patch at fire time
 
 
-class AudioEngine:
-    """Manages the sounddevice output stream, voice pool, and note event queues.
+class _TrackVoiceBuilder:
+    """Prepares one track's note events, in order, on a thread of its own."""
 
-    Notes cross three threads, in order, through two queues:
+    def __init__(self, track_name: str, prepare: Callable[[NoteEvent], None]) -> None:
+        self._prepare = prepare
+        # None wakes the thread so it can exit
+        self._note_events: queue.SimpleQueue[NoteEvent | None] = queue.SimpleQueue()
+        self._is_cancelled = False
+        self._thread = threading.Thread(
+            target=self._run, name=f"voice-builder-{track_name}", daemon=True
+        )
+        self._thread.start()
+
+    def enqueue(self, event: NoteEvent) -> None:
+        self._note_events.put(event)
+
+    def cancel(self) -> None:
+        """Drop events not yet started, and wait for the one in progress."""
+        self._is_cancelled = True
+        self._note_events.put(None)
+        self._thread.join()
+
+    def _run(self) -> None:
+        while (event := self._note_events.get()) is not None and not self._is_cancelled:
+            self._prepare(event)
+
+
+class AudioEngine:
+    """Manages the sounddevice output stream, voice pool, and note events.
+
+    Notes cross three threads:
 
     1. The sequencer thread calls note_on/note_off, which only enqueue.
-    2. The voice builder thread constructs the Voice for each note-on. This may
-       read and resample a file, so it can delay neither step timing nor audio.
+    2. The track's voice builder thread constructs the Voice for each note-on.
+       This may read and resample a file, so it can delay neither step timing
+       nor audio. Each track has its own builder, so a slow load on one track
+       does not hold up notes on the others.
     3. The PortAudio callback starts and releases voices, then mixes them. It
        must not block: no I/O, no voice construction, no mutexes.
 
@@ -51,13 +81,11 @@ class AudioEngine:
     def __init__(self) -> None:
         self._voice_factories: dict[str, type[Voice]] = {}
         self._voices: list[Voice] = []
-        # None tells the voice builder to exit
-        self._note_events: queue.SimpleQueue[NoteEvent | None] = queue.SimpleQueue()
+        self._voice_builders: dict[str, _TrackVoiceBuilder] = {}
         # A Voice is ready to start; a NoteEvent here is always a note-off
         self._ready_events: queue.SimpleQueue[Voice | NoteEvent] = queue.SimpleQueue()
-        self._voice_builder: threading.Thread | None = None
         self._stream: sd.OutputStream | None = None
-        self._lock = threading.Lock()  # protects _voice_factories only
+        self._lock = threading.Lock()  # protects _voice_factories and _voice_builders
         Voice.SAMPLE_RATE = SAMPLE_RATE
 
     # ── Voice factory registration ────────────────────────────────────────
@@ -77,25 +105,32 @@ class AudioEngine:
     def note_on(self, note: int, velocity: int, track_name: str, patch: dict | None = None) -> None:
         """Push a note-on event with the current patch snapshot."""
         if velocity > 0:
-            self._note_events.put(
+            self._enqueue(
                 NoteEvent(note=note, velocity=velocity, track_name=track_name, patch=patch)
             )
 
     def note_off(self, note: int, track_name: str) -> None:
         """Push a note-off event. Velocity 0 signals release."""
-        self._note_events.put(NoteEvent(note=note, velocity=0, track_name=track_name))
+        self._enqueue(NoteEvent(note=note, velocity=0, track_name=track_name))
 
-    # ── Voice construction (runs on voice builder thread) ─────────────────
+    def _enqueue(self, event: NoteEvent) -> None:
+        """Pass the event to its track's voice builder, unless the engine is stopped."""
+        with self._lock:
+            if self._stream is None:
+                return
+            builder = self._voice_builders.get(event.track_name)
+            if builder is None:
+                builder = _TrackVoiceBuilder(event.track_name, self._prepare_event)
+                self._voice_builders[event.track_name] = builder
+            builder.enqueue(event)
 
-    def _build_voices(self) -> None:
-        """Turn note events into ready events, in order, until told to exit."""
-        while (event := self._note_events.get()) is not None:
-            if event.velocity == 0:
-                self._ready_events.put(event)
-                continue
-            voice = self._build_voice(event)
-            if voice is not None:
-                self._ready_events.put(voice)
+    # ── Voice construction (runs on voice builder threads) ────────────────
+
+    def _prepare_event(self, event: NoteEvent) -> None:
+        """Hand the callback a finished voice for a note-on, or the note-off itself."""
+        ready_event = event if event.velocity == 0 else self._build_voice(event)
+        if ready_event is not None:
+            self._ready_events.put(ready_event)
 
     def _build_voice(self, event: NoteEvent) -> Voice | None:
         """Construct the voice for a note-on, or None if the track cannot play it."""
@@ -155,6 +190,8 @@ class AudioEngine:
                 self._release_voices(event.note, event.track_name)
 
     def _start_voice(self, voice: Voice) -> None:
+        if voice.is_done:
+            return  # nothing to play, so it must not take a sounding voice's place
         if len(self._voices) >= MAX_VOICES:
             # Steal the oldest voice to make room
             self._voices.pop(0).release()
@@ -180,10 +217,6 @@ class AudioEngine:
             callback=self._callback,
         )
         self._stream.start()
-        self._voice_builder = threading.Thread(
-            target=self._build_voices, name="voice-builder", daemon=True
-        )
-        self._voice_builder.start()
         logger.info("Audio engine started: %dHz, block=%d", SAMPLE_RATE, BLOCK_SIZE)
 
     def stop(self) -> None:
@@ -192,8 +225,7 @@ class AudioEngine:
             return
         self._stream.stop()
         self._stream.close()
-        self._stream = None
-        self._stop_voice_builder()
+        self._cancel_voice_builders()
         self._voices.clear()
         logger.info("Audio engine stopped")
 
@@ -201,11 +233,13 @@ class AudioEngine:
     def is_running(self) -> bool:
         return self._stream is not None and self._stream.active
 
-    def _stop_voice_builder(self) -> None:
-        """End the builder thread and discard the voices it built but never started."""
-        if self._voice_builder is None:
-            return
-        self._note_events.put(None)
-        self._voice_builder.join()
-        self._voice_builder = None
+    def _cancel_voice_builders(self) -> None:
+        """Refuse new notes, end the builders and discard voices never started."""
+        with self._lock:
+            self._stream = None
+            builders = list(self._voice_builders.values())
+            self._voice_builders.clear()
+        # Outside the lock: a build in progress needs it to look up its factory
+        for builder in builders:
+            builder.cancel()
         self._ready_events = queue.SimpleQueue()
