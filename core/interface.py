@@ -1312,10 +1312,11 @@ class CommandInterface:
 
     def _default_tap_track(self, note: int) -> Track | None:
         """Return the track being edited, else an audio track that can play `note`."""
-        if self._synth_context:
-            return self.seq.tracks.get(self._synth_context[0])
-        if self._rack_track:
-            return self.seq.tracks.get(self._rack_track)
+        synth_track = self._synth_context[0] if self._synth_context else None
+        for focused_name in (synth_track, self._rack_track):
+            # The focus can name a track that a session load has removed
+            if focused_name in self.seq.tracks:
+                return self.seq.tracks[focused_name]
         track = None
         for t in self.seq.tracks.values():
             if not t.sends_audio or not t.instrument:
@@ -1333,7 +1334,9 @@ class CommandInterface:
             self.seq._send(mido.Message("note_on", note=note, channel=channel, velocity=velocity))
             note_off = mido.Message("note_off", note=note, channel=channel, velocity=0)
             releases.append(partial(self.seq._send, note_off))
-        if track and track.sends_audio and self.seq.audio and track.instrument:
+        # A silent tap starts no voice, so its note-off would end a note of the pattern
+        plays_audio = track and track.sends_audio and track.instrument and velocity > 0
+        if track and plays_audio and self.seq.audio:
             self.seq.audio.note_on(note, velocity, track.name, patch=dict(track.patch))
             releases.append(partial(self.seq.audio.note_off, note, track.name))
         for release in releases:

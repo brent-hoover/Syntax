@@ -925,6 +925,24 @@ class TestNotePatchSnapshot:
             time.sleep(0.005)
         assert engine._voices == []
 
+    def test_silent_tap_does_not_release_a_sounding_note(self, sequencer, engine, monkeypatch):
+        monkeypatch.setattr("core.interface.TAP_SECONDS", 0.0)
+        sequencer.handle("mktrack lead audio")
+        sequencer.handle("instrument lead sine")
+        engine.note_on(60, 100, "lead")
+        render_pending_notes(engine)
+        sequencer.handle("tap 60 0 lead")
+        time.sleep(0.05)
+        render_pending_notes(engine)
+        [voice] = engine._voices
+        assert not voice._released
+
+    def test_tap_ignores_a_focused_track_that_is_gone(self, sequencer, engine):
+        sequencer.handle("view rack")
+        sequencer.handle("focus nope")
+        [output_line] = sequencer.handle("tap 36")[1]
+        assert output_line.endswith("→ drums")
+
     def test_kit_edit_while_a_note_fires_does_not_raise(self, sequencer, engine):
         """An error here would end the playback thread."""
         slot = sequencer.seq.tracks["drums"].patch["kick"]

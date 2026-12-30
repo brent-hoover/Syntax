@@ -230,7 +230,7 @@ During playback, every CC lane on a pattern sends a CC on **every step**. The va
 | `pc <ch> <program>` | Send program change. |
 | `panic` | All notes off (same as the cleanup in `stop`). |
 | `ports` | List mido output ports. |
-| `tap <note> [vel=100] [track\|ch]` | Play one note now. The argument is a track name or a MIDI channel (0-15); any other name is an error. Without it, the target track is, in priority order: the synth-mode track, then the rack-focused track, then auto-detect (a drum track whose kit has this sound, else any audio track). MIDI and audio note-offs are sent after 0.3 s, MIDI on channel `track.patch["channel"]` or 0. Emits `midi_out` with `pattern:"tap"`. |
+| `tap <note> [vel=100] [track\|ch]` | Play one note now. The argument is a track name or a MIDI channel (0-15); any other name is an error. Without it, the target track is, in priority order: the synth-mode track, then the rack-focused track, then auto-detect (a drum track whose kit has this sound, else any audio track). MIDI and audio note-offs are sent after 0.3 s, MIDI on the given channel, else on `track.patch["channel"]` or 0. Emits `midi_out` with `pattern:"tap"`. |
 | `octave <element\|yamaha\|ableton>` / `octave` | Set the naming convention and save it to `settings.json`. |
 | `drums` | List drum aliases sorted by note. |
 | `drummap <name> <note>` / `drummap <name>` / `drummap reset` | Remap an alias. Also rewrites existing hits, `muted_notes`, and `swing_notes` in every ch-9 pattern and every pattern on a drum-instrument track. Hits on a note another alias uses stay put. `reset` restores the GM defaults and moves hits back. |
