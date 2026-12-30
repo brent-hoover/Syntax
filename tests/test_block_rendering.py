@@ -1,5 +1,6 @@
 """Every voice renders in blocks what its sample-by-sample version in scalar_voices.py defines."""
 
+import copy
 import itertools
 import math
 from collections.abc import Callable, Iterator
@@ -155,14 +156,16 @@ def test_held_pluck_ends_once_it_is_quiet():
 
 @pytest.mark.parametrize(
     "voice_class",
-    [SineVoice, SubtractiveVoice, FMVoice, WavetableVoice, SamplerVoice, SlicerVoice],
+    [SineVoice, SubtractiveVoice, FMVoice, WavetableVoice, PluckVoice, SamplerVoice, SlicerVoice],
 )
 def test_empty_block_leaves_the_sound_unchanged(voice_class):
-    patch = {"file": SAMPLE_FILE}
-    voice, untouched = voice_class(36, 100, patch), voice_class(36, 100, patch)
+    voice = voice_class(36, 100, {"file": SAMPLE_FILE})
     voice.render(100)
-    untouched.render(100)
+    untouched = copy.deepcopy(voice)
 
+    assert voice.render(0).shape == (0, 2)
+    voice.release()
+    untouched.release()
     assert voice.render(0).shape == (0, 2)
     assert not voice.is_done
     np.testing.assert_array_equal(voice.render(100), untouched.render(100))
@@ -228,9 +231,17 @@ ENGINE_CASES = [(sound, {}) for sound in DEFAULT_808_KIT] + [
 
 @pytest.mark.parametrize(("sound", "changes"), ENGINE_CASES)
 def test_drum_engine_matches_its_scalar_version(sound, changes):
-    slot = {**DEFAULT_808_KIT[sound], **changes}
+    assert_engine_matches_its_scalar_version({**DEFAULT_808_KIT[sound], **changes}, DRUM_MAP[sound])
+
+
+@pytest.mark.parametrize("engine_name", [name for name in SCALAR_ENGINES if name != "sample"])
+def test_drum_engine_without_params_matches_its_scalar_version(engine_name):
+    assert_engine_matches_its_scalar_version({"engine": engine_name}, 45)
+
+
+def assert_engine_matches_its_scalar_version(slot, note):
     engine_name = slot["engine"]
-    engine: DrumEngine = ENGINE_REGISTRY[engine_name](DRUM_MAP[sound], 100, slot)
+    engine: DrumEngine = ENGINE_REGISTRY[engine_name](note, 100, slot)
     reference = SCALAR_ENGINES[engine_name](engine)
 
     for frames in itertools.cycle(BLOCK_SIZES):

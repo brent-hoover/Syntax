@@ -124,16 +124,12 @@ class SubtractiveVoice(Voice):
 
     def _effective_cutoff(self, frames: int) -> float | np.ndarray:
         """Cutoff as opened by the filter envelope: one value per sample while it moves."""
-        base_cutoff = float(self.p("cutoff"))
-        env_amt = float(self.p("env_amt"))
         if self._released:
-            return _limit_cutoff(base_cutoff)
-        if self._filter_envelope.is_sustaining:
-            return _limit_cutoff(base_cutoff * (1.0 + env_amt * float(self.p("f_sustain"))))
-        cutoffs = base_cutoff * (1.0 + env_amt * self._filter_envelope.render(frames))
-        return np.fmax(MIN_CUTOFF, np.fmin(MAX_CUTOFF, cutoffs))
-
-
-def _limit_cutoff(cutoff: float) -> float:
-    # Argument order matters: NaN, which `set` accepts, becomes MAX_CUTOFF as with np.fmin
-    return max(MIN_CUTOFF, min(MAX_CUTOFF, cutoff))
+            filter_env = 0.0
+        elif self._filter_envelope.is_sustaining:
+            filter_env = float(self.p("f_sustain"))
+        else:
+            filter_env = self._filter_envelope.render(frames)
+        cutoff = float(self.p("cutoff")) * (1.0 + float(self.p("env_amt")) * filter_env)
+        # fmin turns NaN, which `set` accepts, into MAX_CUTOFF. np.clip would keep it.
+        return np.fmax(MIN_CUTOFF, np.fmin(MAX_CUTOFF, cutoff))

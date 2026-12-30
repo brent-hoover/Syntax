@@ -251,9 +251,9 @@ def scalar_slicer(voice: SlicerVoice) -> Iterator[tuple[float, float]]:
 # ── Drum engines: yield mono ──────────────────────────────────────────────
 
 
-def drum_decay(engine: DrumEngine) -> Iterator[tuple[int, float]]:
+def drum_decay(engine: DrumEngine, default_decay: float) -> Iterator[tuple[int, float]]:
     """Yield each sample's index and how much of the decay is left, from 1 towards 0."""
-    decay_samples = max(1, int(engine.p("decay") * engine.SAMPLE_RATE))
+    decay_samples = max(1, int(engine.p("decay", default_decay) * engine.SAMPLE_RATE))
     for index in range(decay_samples):
         yield index, 1.0 - index / decay_samples
 
@@ -281,7 +281,7 @@ def scalar_dual_osc(engine: DrumEngine) -> Iterator[float]:
     smoothing = highpass_smoothing(500.0, engine.SAMPLE_RATE)
     mix = engine.p("mix", 0.5)
     previous = filtered = 0.0
-    for _, remaining in drum_decay(engine):
+    for _, remaining in drum_decay(engine, 0.3):
         mixed = (1.0 - mix) * square(phases[0]) + mix * square(phases[1])
         phases = [
             wrapped(phase + increment) for phase, increment in zip(phases, increments, strict=True)
@@ -301,7 +301,7 @@ def scalar_metallic(engine: DrumEngine) -> Iterator[float]:
     alpha = math.sin(w0) / (2.0 * max(0.1, engine.p("bp_q", 1.0)))
     a0 = 1.0 + alpha
     bandpass = ScalarBiquad()
-    for _, remaining in drum_decay(engine):
+    for _, remaining in drum_decay(engine, 0.08):
         mixed = sum(square(phase) for phase in phases)
         phases = [
             wrapped(phase + increment) for phase, increment in zip(phases, increments, strict=True)
@@ -317,7 +317,7 @@ def scalar_noise_burst(engine: DrumEngine) -> Iterator[float]:
     period = burst_samples + int(engine.p("burst_gap", 0.02) * engine.SAMPLE_RATE)
     smoothing = highpass_smoothing(engine.p("hp_freq", 1000.0), engine.SAMPLE_RATE)
     previous = filtered = 0.0
-    for index, remaining in drum_decay(engine):
+    for index, remaining in drum_decay(engine, 0.15):
         is_burst = index // period < int(engine.p("bursts", 3)) and index % period < burst_samples
         noise = white_noise() * (1.0 if is_burst else 0.0)
         filtered = smoothing * (filtered + noise - previous)
@@ -330,7 +330,7 @@ def scalar_tone_noise(engine: DrumEngine) -> Iterator[float]:
     smoothing = 1.0 - highpass_smoothing(engine.p("noise_cutoff", 5000.0), engine.SAMPLE_RATE)
     mix = engine.p("noise_mix", 0.6)
     noise = 0.0
-    for index, remaining in drum_decay(engine):
+    for index, remaining in drum_decay(engine, 0.2):
         tone = math.sin(TWO_PI * frequency * index / engine.SAMPLE_RATE) * remaining**2
         noise += smoothing * (white_noise() - noise)
         yield ((1.0 - mix) * tone + mix * noise * remaining**1.5) * engine.amplitude
@@ -340,7 +340,7 @@ def scalar_ping(engine: DrumEngine) -> Iterator[float]:
     frequency = 440.0 * 2.0 ** ((engine.note + engine.p("pitch") - 69) / 12.0)
     click_samples = int(0.002 * engine.SAMPLE_RATE)
     click = engine.p("click_mix", 0.3)
-    for index, remaining in drum_decay(engine):
+    for index, remaining in drum_decay(engine, 0.05):
         sample = math.sin(TWO_PI * frequency * index / engine.SAMPLE_RATE) * remaining**3
         if index < click_samples and click > 0:
             sample += white_noise() * (1.0 - index / click_samples) * click
@@ -353,7 +353,7 @@ def scalar_pitch_sweep(engine: DrumEngine) -> Iterator[float]:
     click_samples = int(0.003 * engine.SAMPLE_RATE)
     click = engine.p("click", 0.5)
     phase = 0.0
-    for index, remaining in drum_decay(engine):
+    for index, remaining in drum_decay(engine, 0.3):
         sweep_left = 1.0 - min(1.0, index / sweep_samples)
         frequency = base + engine.p("sweep_range", 105.0) * sweep_left**2
         phase = wrapped(phase + TWO_PI * frequency / engine.SAMPLE_RATE)

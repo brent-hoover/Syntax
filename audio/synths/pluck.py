@@ -196,6 +196,8 @@ class PluckVoice(Voice):
             self._release_dec = 1.0 / fade_samples
 
     def render(self, frames: int) -> np.ndarray:
+        if frames == 0:
+            return np.zeros((0, 2), dtype=np.float32)
         sample = self._render_string(frames)
         if self._body > 0.0:
             resonance = self._body_filter.process(sample)
