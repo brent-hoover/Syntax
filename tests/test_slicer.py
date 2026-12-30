@@ -32,6 +32,12 @@ class TestSlicerVoice:
     def test_voice_without_sample_is_done(self, filepath):
         assert SlicerVoice(36, 100, {"file": filepath}).is_done
 
+    def test_release_of_silent_voice_keeps_it_done(self):
+        """Note-off can reach a voice that had nothing to play before it is discarded."""
+        voice = SlicerVoice(36, 100)
+        voice.release()
+        assert voice.is_done
+
     def test_synth_name(self):
         assert SlicerVoice.SYNTH_NAME == "slicer"
 

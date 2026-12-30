@@ -188,7 +188,8 @@ class SlicerVoice(Voice):
         return self._env_level
 
     def release(self) -> None:
-        if not self._released:
+        # A voice with nothing to play is finished on arrival and has no envelope
+        if self.active and not self._released:
             self._released = True
             self._release_level = self._env_level
             self._env_stage = "release"
