@@ -55,6 +55,8 @@ jobs:
       - uses: astral-sh/setup-uv@v4
       - run: uv sync
       # The server opens an audio device and a MIDI port on startup; this provides both.
-      - run: jackd --no-realtime -d dummy > /tmp/jackd.log 2>&1 &
+      - run: |
+          jackd --no-realtime -d dummy > /tmp/jackd.log 2>&1 &
+          jack_wait --wait --timeout 10 || { cat /tmp/jackd.log; exit 1; }
       - run: uv run playwright install --with-deps chromium
       - run: uv run pytest tests/test_ui.py -v
