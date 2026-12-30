@@ -180,9 +180,10 @@ class Sequencer:
             self._thread.join(timeout=2)
         self._thread = None
 
-    def _run(self) -> None:
+    def _run(self, stop_event: threading.Event) -> None:
+        """Play steps until `stop_event`, which belongs to this run only, is set."""
         _debug = logger.isEnabledFor(logging.DEBUG)
-        while not self._stop_event.is_set():
+        while not stop_event.is_set():
             try:
                 step_time = time.perf_counter()
                 now = step_time
@@ -202,7 +203,7 @@ class Sequencer:
                     for note, track_name in audio_expired:
                         self.audio.note_off(note, track_name)
 
-                if self._stop_event.is_set():
+                if stop_event.is_set():
                     break
 
                 if self.song_mode:
@@ -219,7 +220,7 @@ class Sequencer:
                 elapsed = time.perf_counter() - step_time
                 sleep_time = self.step_duration - elapsed
                 if sleep_time > 0:
-                    self._stop_event.wait(sleep_time)
+                    stop_event.wait(sleep_time)
             except Exception:
                 logger.error("Exception in playback thread", exc_info=True)
                 break
@@ -282,8 +283,10 @@ class Sequencer:
 
     def _is_song_over(self) -> bool:
         """True once the current step is past the last measure that has clips."""
+        if not self.arrangement.clips:
+            return True
         measure = self.current_step // self.arrangement.measure_steps
-        return measure > max(self.arrangement.clips, default=-1)
+        return measure > max(self.arrangement.clips)
 
     def _end_song(self) -> None:
         """Stop from the playback thread, which cannot use stop(): that joins this thread."""
@@ -323,10 +326,14 @@ class Sequencer:
         self.playing = True
         self.current_step = 0
         self._stop_event = threading.Event()
-        self._thread = threading.Thread(target=self._run, daemon=True, name="sequencer-playback")
-        # Before the thread starts: an empty song can end, and say so, immediately
+        playback_thread = threading.Thread(
+            target=self._run, args=(self._stop_event,), daemon=True, name="sequencer-playback"
+        )
+        self._thread = playback_thread
+        # Before the thread starts: an empty song can end, and say so, immediately.
+        # A listener may call stop() here; the thread then finds its event set and exits.
         self._notify({"type": "transport", "playing": True, "bpm": self.bpm})
-        self._thread.start()
+        playback_thread.start()
         return f"▶ Playing at {self.bpm} BPM"
 
     def stop(self) -> str | None:

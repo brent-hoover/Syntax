@@ -205,6 +205,29 @@ def test_empty_arrangement_stops_playback(sequencer, caplog):
     assert "Exception in playback thread" not in caplog.text
 
 
+def test_empty_arrangement_without_a_measure_length_stops_playback(sequencer):
+    """A loaded session can hold measure_steps 0; with no clips it must not matter."""
+    sequencer.arrangement.measure_steps = 0
+    transport = record_transport(sequencer)
+
+    play_to_song_end(sequencer)
+
+    assert transport == [True, False]
+
+
+def test_listener_can_stop_playback_as_it_starts(sequencer, midi_output):
+    pattern = add_pattern(sequencer)
+    pattern.data = {0: [(60, 100, 1)]}
+    transport = record_transport(sequencer)
+    sequencer.add_listener(lambda event: event.get("playing") and sequencer.stop())
+
+    sequencer.play()
+
+    assert not sequencer.playing
+    assert transport == [True, False]
+    assert midi_output.sent_of_type("note_on") == []
+
+
 def test_song_plays_again_from_the_start_after_it_ended(sequencer, midi_output):
     pattern = add_pattern(sequencer)
     pattern.data = {0: [(60, 100, 1)]}
