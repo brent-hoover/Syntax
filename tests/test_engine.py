@@ -1,13 +1,14 @@
 """Tests for Sequencer playback through an injected MIDI output."""
 
 import threading
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from core.arrangement import Clip
 from core.engine import Sequencer
 from core.pattern import Pattern
+from core.tracks import Track
 from tests.fake_midi_output import FakeMidiOutput
 
 # 2.5 ms per step keeps the real playback thread fast enough for unit tests.
@@ -27,6 +28,42 @@ def sequencer(midi_output):
     seq.bpm = FAST_BPM
     yield seq
     seq.stop()
+
+
+class HandFiredTimer:
+    """Replaces threading.Timer: the test decides when the delay has passed."""
+
+    pending: list["HandFiredTimer"] = []
+
+    def __init__(self, interval, function, args=(), kwargs=None) -> None:
+        self._fire = lambda: function(*args, **(kwargs or {}))
+
+    def start(self) -> None:
+        self.pending.append(self)
+
+    @classmethod
+    def fire_pending(cls) -> None:
+        while cls.pending:
+            cls.pending.pop(0)._fire()
+
+
+@pytest.fixture()
+def swing_timer(monkeypatch):
+    monkeypatch.setattr(HandFiredTimer, "pending", [])
+    monkeypatch.setattr("core.engine.threading.Timer", HandFiredTimer)
+    return HandFiredTimer
+
+
+@pytest.fixture()
+def swung_note(sequencer, swing_timer) -> Pattern:
+    """A pattern whose only note is delayed by swing, on a track playing MIDI and audio."""
+    sequencer.audio = MagicMock()
+    sequencer.tracks["bass"] = Track("bass", output="both", instrument="sine")
+    pattern = add_pattern(sequencer, steps=10_000)
+    pattern.track = "bass"
+    pattern.swing = 50
+    pattern.data = {1: [(60, 100, 1)]}
+    return pattern
 
 
 def add_pattern(sequencer, name="lead", steps=16, channel=2) -> Pattern:
@@ -215,6 +252,81 @@ def test_close_waits_for_a_song_that_is_ending():
 
     assert midi_output.is_closed
     assert len(midi_output.sent_of_type("control_change")) == 16
+
+
+def test_swung_note_plays_when_its_delay_ends(sequencer, midi_output, swung_note, swing_timer):
+    def fire_after_the_swung_step(event):
+        if event["type"] == "playhead" and event["step"] == 1:
+            swing_timer.fire_pending()
+
+    sequencer.add_listener(fire_after_the_swung_step)
+    play_through_step(sequencer, last_step=2)
+
+    assert [m.note for m in midi_output.sent_of_type("note_on")] == [60]
+    sequencer.audio.note_on.assert_called_once()
+
+
+def test_swung_note_pending_at_stop_does_not_play(sequencer, midi_output, swung_note, swing_timer):
+    play_through_step(sequencer, last_step=1)
+    assert len(swing_timer.pending) == 1
+
+    swing_timer.fire_pending()
+
+    assert midi_output.sent_of_type("note_on") == []
+    sequencer.audio.note_on.assert_not_called()
+
+
+def test_swung_note_from_a_stopped_run_does_not_play_in_the_next(
+    sequencer, midi_output, swung_note, swing_timer
+):
+    play_through_step(sequencer, last_step=1)
+    assert len(swing_timer.pending) == 1
+
+    swung_note.data = {}
+    sequencer.play()
+    swing_timer.fire_pending()
+    sequencer.stop()
+
+    assert midi_output.sent_of_type("note_on") == []
+    sequencer.audio.note_on.assert_not_called()
+
+
+def test_note_being_sent_when_playback_stops_is_released(swing_timer):
+    """The timer has fired and is inside the MIDI send when stop() clears the notes."""
+    is_sending = threading.Event()
+    may_send = threading.Event()
+
+    class SlowNoteOnOutput(FakeMidiOutput):
+        def send(self, message, /) -> None:
+            if message.dict()["type"] == "note_on":
+                is_sending.set()
+                may_send.wait(PLAYBACK_TIMEOUT_SECONDS)
+            super().send(message)
+
+    midi_output = SlowNoteOnOutput()
+    sequencer = Sequencer(midi_output)
+    sequencer.bpm = FAST_BPM
+    pattern = add_pattern(sequencer, steps=10_000)
+    pattern.swing = 50
+    pattern.data = {1: [(60, 100, 1)]}
+    has_swung = threading.Event()
+    sequencer.add_listener(lambda event: event.get("step") == 1 and has_swung.set())
+    sequencer.play()
+    assert has_swung.wait(PLAYBACK_TIMEOUT_SECONDS)
+
+    sending = threading.Thread(target=swing_timer.fire_pending)
+    sending.start()
+    assert is_sending.wait(PLAYBACK_TIMEOUT_SECONDS)
+    stopping = threading.Thread(target=sequencer.stop)
+    stopping.start()
+    stopping.join(0.05)
+    may_send.set()
+    sending.join(PLAYBACK_TIMEOUT_SECONDS)
+    stopping.join(PLAYBACK_TIMEOUT_SECONDS)
+
+    sent = [message.dict() for message in midi_output.sent]
+    note_events = [(message["type"], message["note"]) for message in sent if "note" in message]
+    assert note_events == [("note_on", 60), ("note_off", 60)]
 
 
 def test_close_closes_the_midi_output(sequencer, midi_output):

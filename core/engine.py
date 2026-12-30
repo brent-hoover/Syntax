@@ -39,14 +39,15 @@ class Sequencer:
         self.audio_active_notes: list[tuple[int, str, float]] = []  # (note, track_name, off_time)
         # Protects active_notes and audio_active_notes — accessed from both the
         # playback thread (_run / _fire_notes / swing Timer threads) and the
-        # main thread (_all_notes_off via stop()).
+        # main thread (_all_notes_off via stop()). A note is sent and recorded under
+        # one hold, so stop() either releases it or prevents it.
         self._notes_lock = threading.Lock()
         # Makes a stop() that races the end of a song clean up only once
         self._transport_lock = threading.Lock()
 
         self._listeners: list = []
         self._thread: threading.Thread | None = None
-        self._stop_event = threading.Event()
+        self._stop_event = threading.Event()  # replaced by each play(), so each run has its own
 
     def add_listener(self, callback) -> None:
         self._listeners.append(callback)
@@ -65,8 +66,14 @@ class Sequencer:
     def _send(self, msg) -> None:
         self.port.send(msg)
 
-    def _fire_notes(self, pat, step_notes, now, *, step=None, swing=0) -> None:
-        """Send note events for a pattern step, routing via track config."""
+    def _fire_notes(self, pat, step_notes, now, *, step=None, swing=0, stop_event=None) -> None:
+        """Send note events for a pattern step, routing via track config.
+
+        `stop_event` belongs to the run the notes are part of (default: the current
+        one). Once it is set nothing more is sent, even if a later run is playing.
+        """
+        if stop_event is None:
+            stop_event = self._stop_event
         track = self.tracks.get(pat.track) if pat.track else None
         if track and track.muted:
             return
@@ -83,15 +90,16 @@ class Sequencer:
 
             off_time = now + self.step_duration * gate * 0.9
 
-            if send_midi:
-                msg = mido.Message("note_on", note=note, channel=pat.channel, velocity=vel)
-                self._send(msg)
-                with self._notes_lock:
+            with self._notes_lock:
+                if stop_event.is_set():
+                    break
+                if send_midi:
+                    msg = mido.Message("note_on", note=note, channel=pat.channel, velocity=vel)
+                    self._send(msg)
                     self.active_notes.append((note, pat.channel, off_time))
 
-            if audio is not None and audio_track is not None:
-                audio.note_on(note, vel, audio_track.name, patch=dict(audio_track.patch))
-                with self._notes_lock:
+                if audio is not None and audio_track is not None:
+                    audio.note_on(note, vel, audio_track.name, patch=dict(audio_track.patch))
                     self.audio_active_notes.append((note, audio_track.name, off_time))
 
             note_name = midi_to_note_name(note, self.octave_offset)
@@ -269,7 +277,7 @@ class Sequencer:
                         delay,
                         self._fire_notes,
                         args=(pat, notes, now + delay),
-                        kwargs={"step": cur, "swing": sw_val},
+                        kwargs={"step": cur, "swing": sw_val, "stop_event": self._stop_event},
                     ).start()
 
     def _is_song_over(self) -> bool:
@@ -314,7 +322,7 @@ class Sequencer:
         self._kill_thread()
         self.playing = True
         self.current_step = 0
-        self._stop_event.clear()
+        self._stop_event = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True, name="sequencer-playback")
         # Before the thread starts: an empty song can end, and say so, immediately
         self._notify({"type": "transport", "playing": True, "bpm": self.bpm})
