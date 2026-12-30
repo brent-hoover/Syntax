@@ -64,7 +64,7 @@ core/
 audio/
   params.py         Param descriptor (validate / display)
   voice.py          Voice base class
-  engine.py         AudioEngine (sounddevice stream, event queue, voice pool)
+  engine.py         AudioEngine (sounddevice stream, per-track voice builder threads, voice pool)
   registry.py       VOICE_REGISTRY, register_voice, get_voice
   synths/           sine, subtr, sampler, fm, pluck, wave(table), slicer, drum/ (+ engines/)
 presets/<synth>/<name>.json   synth presets (factory set ships for fm, pluck, sine, slicer, wave)
@@ -301,7 +301,9 @@ The synth type comes from `track.instrument`.
 ## 9. Audio engine & voices
 
 **AudioEngine**: 48 kHz, block size 256, stereo float32, maximum 32 voices. When full, it steals the oldest voice.
-- `note_on` and `note_off` push a `NoteEvent` onto a `SimpleQueue`. The PortAudio callback empties the queue. A note-off releases **all voices with that note number**.
+- `note_on` and `note_off` queue a `NoteEvent` for the track's **voice builder thread** (one per track, started by the track's first event). `note_on` also copies the patch, including drum kit slots, and records the track's voice class. When the engine is stopped, events are ignored.
+- The builder handles its track's events in order. It creates the voice for a note-on, which may load a sample file, then passes the voice or the note-off to the PortAudio callback through a `SimpleQueue`. A slow load delays only its own track. If creating a voice fails, the error is logged and that note is dropped.
+- A note-off releases **all voices with that note number on that track**. Other tracks are not affected.
 - The callback mixes voices and drops finished ones (`is_done`), then applies **`tanh` soft-limiting**.
 - The callback and `Voice.render()` must never block: no I/O, no locks, no allocations beyond pre-allocated buffers.
 - `register(track_name, voice_cls)` maps a track to the class that will create its voices. `Sequencer.sync_audio()` re-registers every track after startup or load.
@@ -438,7 +440,6 @@ Behaviour:
 - `song_mode` has no command to turn it on.
 - `undo` does not restore arrangement, key, or snap.
 - `@` commands are not recorded in history or undo.
-- A note-off in the audio engine releases every voice with that note number, across all tracks.
 - In arranger view, `focus` means "go to bar". In other views it is an alias for `select`.
 - `docs/COMMANDS.md` plans to change `show`/`hide` into visibility commands for the pattern view and to add `rename`, `copy`, `order`, `zoom`, and `pin`. None of these are implemented.
 - The three session load paths do not match each other exactly. For example, autosave does not save the key.

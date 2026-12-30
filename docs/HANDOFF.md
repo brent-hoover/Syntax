@@ -69,20 +69,14 @@ PARAMS = {
 
 ## Known bugs to fix first
 
-### 1. Audio note-off not being sent (critical)
+### 1. Audio note-off not being sent (resolved)
 
-In `core/engine.py`, `_fire_notes` calls `self.audio.note_on(...)` but there is
-no corresponding `self.audio.note_off(...)` call when the gate expires.
+In `core/engine.py`, `_fire_notes` records each audio note as
+`(note, track_name, off_time)` in `self.audio_active_notes`. `_run()` checks that
+list each step, alongside the MIDI note-off loop, and calls
+`self.audio.note_off(note, track_name)` when `now >= off_time`.
 
-The MIDI note-off path: `_run()` polls `self.active_notes` each step and sends
-MIDI note_off when `now >= off_time`. The audio engine needs the same treatment.
-
-Fix: when `send_audio`, also append `(note, track.instrument, off_time)` to a
-separate `self.audio_active_notes` list on the Sequencer. Then in `_run()`,
-alongside the MIDI note-off loop, check `audio_active_notes` and call
-`self.audio.note_off(note, track_name)` when expired.
-
-`AudioEngine.note_off()` already exists — it queues a NoteEvent with velocity=0 on
+`AudioEngine.note_off()` queues a NoteEvent with velocity=0 on
 the track's voice builder thread, behind any note-ons still being built. The builder
 passes it to the callback, which calls `voice.release()` on every voice with that
 note on that track. The same note on other tracks keeps sounding.
@@ -207,7 +201,7 @@ natural pitch. Playing note 72 transposes up 12 semitones, etc.
 pre-warms the sample cache. Or handle this automatically in `SamplerVoice.__init__`
 on first instantiation.
 
-### Priority 3: Fix audio note-off (see bugs section above)
+### Priority 3: Fix audio note-off (resolved, see bugs section above)
 
 ### Priority 4: Tests
 
