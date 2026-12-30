@@ -13,7 +13,12 @@ import mido
 
 from audio.registry import VOICE_REGISTRY, get_voice
 from audio.synths.drum import DEFAULT_808_KIT, find_kit_sound
-from core.arguments import InvalidArgumentError, parse_decimal, parse_whole_number
+from core.arguments import (
+    InvalidArgumentError,
+    parse_decimal,
+    parse_number_ranges,
+    parse_whole_number,
+)
 from core.arrangement import Clip
 from core.constants import (
     _GM_DRUM_DEFAULTS,
@@ -49,6 +54,7 @@ logger = logging.getLogger(__name__)
 MAX_MIDI_NOTE = 127
 MAX_MIDI_DATA = 127  # velocities, controllers, CC values and programs are 7-bit
 MAX_MIDI_CHANNEL = 15
+MAX_VOLUME_PERCENT = 12700  # takes the quietest hit (velocity 1) to the loudest
 # Zero stops the clock and very large tempos make it spin without sleeping.
 MIN_TEMPO = 1
 MAX_TEMPO = 999
@@ -377,18 +383,7 @@ class CommandInterface:
         return parse_whole_number(text, "CC value", 0, MAX_MIDI_DATA)
 
     def parse_steps(self, text: str, max_steps: int) -> list[int]:
-        steps = []
-        for part in text.split(","):
-            part = part.strip()
-            if "-" in part:
-                m = re.match(r"(\d+)-(\d+)(?::(\d+))?", part)
-                if m:
-                    start, end = int(m.group(1)), int(m.group(2))
-                    stride = int(m.group(3)) if m.group(3) else 1
-                    steps.extend(range(start, end + 1, stride))
-            elif part.isdigit():
-                steps.append(int(part))
-        return [s % max_steps for s in steps]
+        return [step % max_steps for step in parse_number_ranges(text, "steps")]
 
     def euclidean_rhythm(self, hits: int, steps: int) -> list[int]:
         if hits >= steps:
@@ -659,7 +654,9 @@ class CommandInterface:
             return
         pat = self.seq.patterns[pat_name]
         if val_str.endswith("%"):
-            factor = 1.0 + parse_decimal(val_str[:-1], "volume change") / 100.0
+            factor = 1.0 + (
+                parse_decimal(val_str[:-1], "volume change", maximum=MAX_VOLUME_PERCENT) / 100.0
+            )
             delta = 0
         else:
             factor = 1.0
@@ -1148,7 +1145,7 @@ class CommandInterface:
         if not cc_match:
             self._emit(f"  Expected cc<N>, got '{parts[1]}'")
             return
-        cc_num = self._parse_controller(cc_match.group(1))
+        cc_num = int(cc_match.group(1))
         if len(parts) < 3:
             self._emit("  Expected: step:value pairs, 'interp <mode>', or 'clear'")
             return
@@ -1157,6 +1154,8 @@ class CommandInterface:
             pat.cc_interp.pop(cc_num, None)
             self._emit(f"  ✓ Cleared CC{cc_num} on '{pat_name}'")
             return
+        # After "clear", so an invalid controller from a session file can still be removed
+        self._parse_controller(cc_match.group(1))
         if parts[2] == "interp":
             if len(parts) < 4 or parts[3] not in ("linear", "step", "exp"):
                 self._emit("  Usage: auto <pat> cc<N> interp <linear|step|exp>")

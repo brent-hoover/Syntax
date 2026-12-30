@@ -1,6 +1,10 @@
 """Conversion of command argument text to checked numbers."""
 
 import math
+import re
+
+# "4", "0-15" or "0-15:2"
+_NUMBER_RANGE = re.compile(r"(?P<start>\d+)(?:-(?P<end>\d+)(?::(?P<stride>\d+))?)?")
 
 
 class InvalidArgumentError(ValueError):
@@ -35,6 +39,25 @@ def parse_decimal(
             f"{name} must be a number{_describe_range(minimum, maximum)}, got {text!r}"
         )
     return number
+
+
+def parse_number_ranges(text: str, name: str) -> list[int]:
+    """Expand comma-separated numbers and ranges, such as "0,4" or "0-15:2", in written order."""
+    parts = [part.strip() for part in text.split(",") if part.strip()]
+    if not parts:
+        raise InvalidArgumentError(f"no {name} in {text!r}")
+    return [number for part in parts for number in _expand_range(part, name)]
+
+
+def _expand_range(part: str, name: str) -> range:
+    match = _NUMBER_RANGE.fullmatch(part)
+    if match:
+        start = int(match["start"])
+        end = int(match["end"] or start)
+        stride = int(match["stride"] or 1)
+        if stride > 0 and start <= end:
+            return range(start, end + 1, stride)
+    raise InvalidArgumentError(f"{name} must be like 0,4,8 or 0-15 or 0-15:2, got {part!r}")
 
 
 def _is_within(number: float, minimum: float | None, maximum: float | None) -> bool:

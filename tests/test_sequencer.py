@@ -1249,7 +1249,11 @@ class TestInvalidValues:
             ("put beat 0 kick 100 x", "gate must be a whole number from 0 to 4096, got 'x'"),
             ("vel beat 0 kick 200", "velocity must be a whole number from 0 to 127, got '200'"),
             ("volume beat x", "volume change must be a whole number, got 'x'"),
-            ("volume beat nan%", "volume change must be a number, got 'nan'"),
+            ("volume beat nan%", "volume change must be a number of at most 12700, got 'nan'"),
+            (
+                "volume beat 1.7e308%",
+                "volume change must be a number of at most 12700, got '1.7e308'",
+            ),
             ("transpose beat x", "semitones must be a whole number, got 'x'"),
             ("euclid beat x", "hits must be a whole number of at least 0, got 'x'"),
             ("euclid beat -1", "hits must be a whole number of at least 0, got '-1'"),
@@ -1262,6 +1266,12 @@ class TestInvalidValues:
             ("cc 0 1 128", "CC value must be a whole number from 0 to 127, got '128'"),
             ("pc 16 1", "channel must be a whole number from 0 to 15, got '16'"),
             ("pc 0 x", "program must be a whole number from 0 to 127, got 'x'"),
+            ("put beat x kick", "steps must be like 0,4,8 or 0-15 or 0-15:2, got 'x'"),
+            ("put beat 0,x kick", "steps must be like 0,4,8 or 0-15 or 0-15:2, got 'x'"),
+            ("put beat 0-15:x kick", "steps must be like 0,4,8 or 0-15 or 0-15:2, got '0-15:x'"),
+            ("put beat 0-15:0 kick", "steps must be like 0,4,8 or 0-15 or 0-15:2, got '0-15:0'"),
+            ("put beat 8-4 kick", "steps must be like 0,4,8 or 0-15 or 0-15:2, got '8-4'"),
+            ("clear beat ,", "no steps in ','"),
             ("tap 60 x", "velocity must be a whole number from 0 to 127, got 'x'"),
         ],
     )
@@ -1310,6 +1320,11 @@ class TestInvalidValues:
             assert steps_played.wait(timeout=2)
         finally:
             run(beat_chat, "stop")
+
+    def test_invalid_controller_from_a_session_can_be_cleared(self, beat_chat):
+        beat_chat.seq.patterns["beat"].cc_auto = {128: {0: 1}, 74: {0: 1}}
+        run(beat_chat, "auto beat cc128 clear")
+        assert beat_chat.seq.patterns["beat"].cc_auto == {74: {0: 1}}
 
     @pytest.mark.parametrize("line", ["bpm 1", "bpm 999", "new p 1", "new p 4096 15"])
     def test_limits_themselves_are_accepted(self, chat, line):

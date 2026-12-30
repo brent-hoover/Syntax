@@ -2,7 +2,12 @@
 
 import pytest
 
-from core.arguments import InvalidArgumentError, parse_decimal, parse_whole_number
+from core.arguments import (
+    InvalidArgumentError,
+    parse_decimal,
+    parse_number_ranges,
+    parse_whole_number,
+)
 
 
 class TestParseWholeNumber:
@@ -42,3 +47,30 @@ class TestParseDecimal:
     def test_rejects_non_finite_numbers_without_limits(self, text):
         with pytest.raises(InvalidArgumentError, match="must be a number, got"):
             parse_decimal(text, "pan")
+
+
+class TestParseNumberRanges:
+    @pytest.mark.parametrize(
+        ("text", "numbers"),
+        [
+            ("4", [4]),
+            ("0,4,8", [0, 4, 8]),
+            ("0, 4,", [0, 4]),
+            ("2-5", [2, 3, 4, 5]),
+            ("3-3", [3]),
+            ("0-6:2,9", [0, 2, 4, 6, 9]),
+        ],
+    )
+    def test_expands_numbers_and_ranges(self, text, numbers):
+        assert parse_number_ranges(text, "steps") == numbers
+
+    @pytest.mark.parametrize("part", ["x", "-1", "0-", "0-15:0", "0-15:x", "0-15z", "8-4", "1.5"])
+    def test_rejects_a_malformed_part(self, part):
+        with pytest.raises(InvalidArgumentError, match="steps must be like") as error:
+            parse_number_ranges(f"0,{part}", "steps")
+        assert str(error.value).endswith(f"got {part!r}")
+
+    @pytest.mark.parametrize("text", ["", ","])
+    def test_rejects_text_without_numbers(self, text):
+        with pytest.raises(InvalidArgumentError, match="no steps in"):
+            parse_number_ranges(text, "steps")
