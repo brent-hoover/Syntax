@@ -316,8 +316,9 @@ class Sequencer:
         self.current_step = 0
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._run, daemon=True, name="sequencer-playback")
-        self._thread.start()
+        # Before the thread starts: an empty song can end, and say so, immediately
         self._notify({"type": "transport", "playing": True, "bpm": self.bpm})
+        self._thread.start()
         return f"▶ Playing at {self.bpm} BPM"
 
     def stop(self) -> str | None:
