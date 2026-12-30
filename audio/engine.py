@@ -92,7 +92,7 @@ class AudioEngine:
             if event.velocity == 0:
                 # Note-off: release all matching voices for this track+note
                 for voice in self._voices:
-                    if voice.note == event.note:
+                    if voice.note == event.note and voice.track_name == event.track_name:
                         voice.release()
             else:
                 # Note-on: spawn a new voice if a factory is registered
@@ -103,7 +103,9 @@ class AudioEngine:
                         self._voices[0].release()
                         self._voices.pop(0)
                         logger.debug("Voice pool full — stole oldest voice for note %d", event.note)
-                    self._voices.append(factory(event.note, event.velocity, event.patch))
+                    voice = factory(event.note, event.velocity, event.patch)
+                    voice.track_name = event.track_name
+                    self._voices.append(voice)
 
         # Mix active voices into output buffer
         outdata.fill(0.0)
