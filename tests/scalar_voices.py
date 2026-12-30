@@ -110,15 +110,18 @@ def scalar_sine(voice: SineVoice) -> Iterator[tuple[float, float]]:
 
 
 def scalar_subtractive(voice: SubtractiveVoice) -> Iterator[tuple[float, float]]:
-    """Not for notes where the wave jumps exactly on a sample, such as 69 with a saw.
+    """The phase is added up every 256 samples, as the voice did when it was written.
 
-    There, rounding decides the side, and the voice adds up its phase differently.
+    Where the wave jumps exactly on a sample, as with a saw at 69, that rounding decides
+    the side.
     """
     amp_envelope = ScalarEnvelope(voice).with_release(voice)
     filter_envelope = ScalarEnvelope(voice, "f_attack", "f_decay", "f_sustain")
     lowpass = ScalarBiquad()
     frequency = voice.midi_to_hz(voice.note) * 2.0 ** (float(voice.p("detune")) / 1200.0)
     gain = voice.amplitude * float(voice.p("volume"))
+    increment = TWO_PI * frequency / voice.SAMPLE_RATE
+    phase_at_256 = 0.0
     position = 0
     while (level := amp_envelope.next(voice._released)) is not None:
         filter_level = 0.0 if voice._released else filter_envelope.next(False) or 0.0
@@ -126,10 +129,14 @@ def scalar_subtractive(voice: SubtractiveVoice) -> Iterator[tuple[float, float]]
         coefficients = lowpass_coefficients(
             max(20.0, min(20000.0, cutoff)), float(voice.p("resonance")), voice.SAMPLE_RATE
         )
-        cycle = (position * frequency / voice.SAMPLE_RATE) % 1.0
+        if position == 256:
+            phase_at_256 = (phase_at_256 + increment * 256) % TWO_PI
+            position = 0
+        phase = (phase_at_256 + increment * position) % TWO_PI
+        cycle = phase / TWO_PI
         waves = {
-            "sine": math.sin(TWO_PI * cycle),
-            "square": 1.0 if cycle <= 0.5 else -1.0,
+            "sine": math.sin(phase),
+            "square": square(phase),
             "tri": 2.0 * abs(2.0 * cycle - 1.0) - 1.0,
             "saw": 2.0 * cycle - 1.0,
         }
@@ -254,11 +261,13 @@ def scalar_drum_voice(
 ) -> Iterator[tuple[float, float]]:
     """The filter rings on after the engine, up to the next multiple of 256 samples."""
     attack_samples = int(slot.get("attack", 0.001) * voice.SAMPLE_RATE)
-    is_filtered = slot["cutoff"] < 19999.0
-    coefficients = lowpass_coefficients(slot["cutoff"], slot["resonance"], voice.SAMPLE_RATE)
+    is_filtered = slot.get("cutoff", 20000.0) < 19999.0
+    coefficients = lowpass_coefficients(
+        slot.get("cutoff", 20000.0), slot.get("resonance", 0.0), voice.SAMPLE_RATE
+    )
     lowpass = ScalarBiquad()
-    angle = (slot["pan"] + 1.0) * math.pi / 4.0
-    gain = slot["volume"] * float(voice.p("volume"))
+    angle = (slot.get("pan", 0.0) + 1.0) * math.pi / 4.0
+    gain = slot.get("volume", 1.0) * float(voice.p("volume"))
     has_engine_ended = False
     for index in itertools.count():
         if has_engine_ended and index % 256 == 0:

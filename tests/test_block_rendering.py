@@ -4,7 +4,6 @@ import copy
 import itertools
 import math
 from collections.abc import Callable, Iterator
-from typing import Any
 
 import numpy as np
 import pytest
@@ -58,7 +57,11 @@ def take_block(reference: Iterator, frames: int) -> tuple[np.ndarray, bool]:
 VOICE_CASES: list[tuple[type[Voice], Callable, int, dict]] = [
     (SineVoice, scalar.scalar_sine, 69, {}),
     (SineVoice, scalar.scalar_sine, 100, {**FAST_ENVELOPE, "sustain": 0.3, "volume": 0.5}),
-    (SubtractiveVoice, scalar.scalar_subtractive, 44, {}),
+    (SubtractiveVoice, scalar.scalar_subtractive, 45, {}),
+    # At 45 and 69 the wave jumps exactly on some samples
+    (SubtractiveVoice, scalar.scalar_subtractive, 45, {"wave": "square"}),
+    (SubtractiveVoice, scalar.scalar_subtractive, 69, {}),
+    (SubtractiveVoice, scalar.scalar_subtractive, 69, {"wave": "square"}),
     (SubtractiveVoice, scalar.scalar_subtractive, 60, {**FAST_ENVELOPE, "wave": "square"}),
     (SubtractiveVoice, scalar.scalar_subtractive, 72, {"wave": "tri", "env_amt": 0.0}),
     (
@@ -261,18 +264,28 @@ def assert_engine_matches_its_scalar_version(slot, note):
 
 
 DRUM_VOICE_CASES = [
-    ("kick", {}),
-    ("kick", {"attack": 0.0, "cutoff": 300.0, "resonance": 0.9, "pan": -1.0}),
-    ("snare", {"attack": 0.02, "cutoff": 4000.0, "resonance": 0.5, "pan": 0.4, "volume": 0.6}),
-    ("hihat", {"attack": 0.5, "cutoff": 8000.0, "volume": 0.3}),
+    ("kick", DEFAULT_808_KIT["kick"]),
+    (
+        "kick",
+        {
+            **DEFAULT_808_KIT["kick"],
+            "attack": 0.0,
+            "cutoff": 300.0,
+            "resonance": 0.9,
+            "pan": -1.0,
+        },
+    ),
+    ("snare", {**DEFAULT_808_KIT["snare"], "attack": 0.02, "cutoff": 4000.0, "resonance": 0.5}),
+    ("snare", {**DEFAULT_808_KIT["snare"], "pan": 0.4, "volume": 0.6}),
+    ("hihat", {**DEFAULT_808_KIT["hihat"], "attack": 0.5, "cutoff": 8000.0, "volume": 0.3}),
     ("clap", {"engine": "sample", "file": SAMPLE_FILE, "cutoff": 222.0, "resonance": 0.82}),
+    # A preset may leave out any param
+    ("rimshot", {"engine": "ping"}),
 ]
 
 
-@pytest.mark.parametrize(("sound", "changes"), DRUM_VOICE_CASES)
-def test_drum_voice_matches_its_scalar_version(sound, changes):
-    slot: dict[str, Any] = {"cutoff": 20000.0, "resonance": 0.0, "pan": 0.0, "volume": 1.0}
-    slot |= {**DEFAULT_808_KIT[sound], **changes}
+@pytest.mark.parametrize(("sound", "slot"), DRUM_VOICE_CASES)
+def test_drum_voice_matches_its_scalar_version(sound, slot):
     voice = DrumVoice(DRUM_MAP[sound], 100, {sound: slot, "volume": 0.7})
     engine = ENGINE_REGISTRY[slot["engine"]](DRUM_MAP[sound], 100, slot)
     np.random.seed(1)
@@ -328,6 +341,20 @@ def test_sound_does_not_depend_on_block_sizes(voice_class, note, patch, block_si
     np.testing.assert_allclose(
         padded(in_split_blocks, length), padded(in_even_blocks, length), rtol=0, atol=TOLERANCE
     )
+
+
+@pytest.mark.parametrize("block_sizes", [[1], [100], [256], [1536]])
+def test_pluck_stops_at_the_first_grid_point_after_its_longest_time(block_sizes):
+    voice = PluckVoice(50, 100, {})
+    voice._max_samples = 1000
+    reference = scalar.scalar_pluck(voice)
+    expected, _ = take_block(reference, 1024)
+
+    rendered = render_to_end(voice, block_sizes)
+
+    np.testing.assert_allclose(rendered[:1024], expected, rtol=0, atol=TOLERANCE)
+    assert np.abs(expected[-10:]).max() > 0.001, "it should still ring when it is stopped"
+    assert not rendered[1024:].any()
 
 
 def render_to_end(voice: Voice, block_sizes: list[int]) -> np.ndarray:

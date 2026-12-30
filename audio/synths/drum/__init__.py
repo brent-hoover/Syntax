@@ -216,12 +216,12 @@ class DrumVoice(Voice):
         # Fade-in length; engines shape only the decay
         self._attack_samples = int(float(slot.get("attack", 0.001)) * self.SAMPLE_RATE)
 
-        # Biquad LP filter
+        # Biquad LP filter, left out when it is fully open
         cutoff = float(slot.get("cutoff", 20000.0))
         resonance = float(slot.get("resonance", 0.0))
-        self._filter_bypass = cutoff >= 19999.0
-        self._filter = Biquad()
-        self._filter_coefficients = lowpass_coefficients(cutoff, resonance, self.SAMPLE_RATE)
+        self._filter = None if cutoff >= 19999.0 else Biquad()
+        if self._filter is not None:
+            self._filter_coefficients = lowpass_coefficients(cutoff, resonance, self.SAMPLE_RATE)
 
         # Pan gains (equal-power)
         pan = max(-1.0, min(1.0, self._slot_pan))
@@ -260,6 +260,6 @@ class DrumVoice(Voice):
             fade_steps = np.arange(self._sample_idx, self._sample_idx + fading)
             mono[:fading] *= fade_steps / self._attack_samples
         self._sample_idx += frames
-        if self._filter_bypass:
+        if self._filter is None:
             return mono
         return self._filter.process(mono, *self._filter_coefficients)
