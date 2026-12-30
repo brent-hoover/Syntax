@@ -6,7 +6,7 @@ import logging
 import random
 import re
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import mido
@@ -1557,11 +1557,9 @@ class CommandInterface:
         if not macro:
             self._emit(f"  Macro '{name}' not found")
             return
-        if name_error := macro_name_error(macro.name):
-            self._emit(f"  {name_error}")
-            return
+        self._save_global_macro(replace(macro, scope="global"))
+        # Only after the write: sessions leave out global macros, so a failed one would be lost.
         macro.scope = "global"
-        self._save_global_macro(macro)
         self._emit(f"  ✓ Macro '{name}' saved to global macros/")
 
     def _macro_local(self, name: str) -> None:
@@ -1573,6 +1571,9 @@ class CommandInterface:
             self._emit(f"  Macro '{name}' not found")
 
     def _macro_edit(self, name: str) -> None:
+        if name_error := macro_name_error(name):
+            self._emit(f"  {name_error}")
+            return
         macro = self._macros.get(name)
         self.seq._notify(
             {

@@ -9,7 +9,7 @@ import pytest
 from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 
-from core.interface import Macro
+from core.interface import CommandInterface, Macro
 from tests.fake_midi_output import FakeMidiOutput
 
 # server opens its MIDI output on import, so the fake must be in place first.
@@ -450,13 +450,33 @@ class TestMacroNames:
         session = {"bpm": 120, "patterns": {}, "macros": {"harmless": macro}}
         session_file = tmp_path / "session.json"
         session_file.write_text(json.dumps(session))
-        chat.handle(f"load {session_file}")
+        # Not the shared server instance: `load` would clear the state it autosaves on exit.
+        interface = CommandInterface(FakeMidiOutput())
+        interface.handle(f"load {session_file}")
 
-        chat.handle("macro global harmless")
+        interface.handle("macro global harmless")
 
         assert victim.read_text() == "original"
         # Only project macros are written to sessions, so a refused macro must stay one.
-        assert chat._macros["harmless"].scope == "project"
+        assert interface._macros["harmless"].scope == "project"
+
+    def test_failed_write_keeps_macro_in_project(self, macros_dir):
+        chat.handle("macro def beat stop")
+        (macros_dir / "beat.json").mkdir()  # makes the write fail
+
+        chat.handle("macro global beat")
+
+        assert chat._macros["beat"].scope == "project"
+
+    def test_edit_refuses_name_that_cannot_be_saved(self, escaping_name):
+        events = []
+        interface = CommandInterface(FakeMidiOutput())
+        interface.seq.add_listener(events.append)
+
+        _, output = interface.handle(f"macro edit {escaping_name}")
+
+        assert not any("macro_edit" in event for event in events)
+        assert any("Invalid macro name" in line for line in output)
 
     def test_delete_cannot_remove_file_outside(self, macros_dir, victim, escaping_name):
         macro = Macro(name=escaping_name, commands=["stop"], params=[])
