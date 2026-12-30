@@ -29,6 +29,7 @@ from core.helpers import (
     note_name_to_midi,
     parse_note_list,
 )
+from core.midi_output import MidiOutput
 from core.pattern import Pattern
 from core.synth_dispatch import SynthDispatcher
 from core.theory import (
@@ -172,8 +173,8 @@ class CommandInterface:
 
     _META_COMMANDS = {"undo", "redo", "history"}
 
-    def __init__(self) -> None:
-        self.seq = Sequencer()
+    def __init__(self, midi_output: MidiOutput) -> None:
+        self.seq = Sequencer(midi_output)
         self._output: list[str] = []
         self._commands: dict[str, CommandDef] = {}
         for cmd_def in _command_registry:

@@ -16,6 +16,7 @@ from core.constants import _GM_DRUM_DEFAULTS, DRUM_MAP, OCTAVE_PRESETS
 from core.helpers import note_name_to_midi
 from core.interface import CommandInterface
 from core.pattern import Pattern, remap_drum_notes
+from tests.fake_midi_output import FakeMidiOutput
 
 
 @pytest.fixture(autouse=True)
@@ -28,7 +29,7 @@ def _reset_drum_map():
 @pytest.fixture()
 def chat():
     """Create a fresh CommandInterface for each test."""
-    return CommandInterface()
+    return CommandInterface(FakeMidiOutput())
 
 
 def run(chat, cmd):
@@ -157,7 +158,7 @@ class TestDrummapRemap:
             chat.seq.save(f.name)
             tmppath = f.name
 
-        chat2 = CommandInterface()
+        chat2 = CommandInterface(FakeMidiOutput())
         out = run(chat2, f"load {tmppath}")
         pat2 = chat2.seq.patterns["drums"]
         step0_notes2 = [n for n, v, g in pat2.data[0]]
@@ -660,7 +661,7 @@ class TestSaveLoad:
             tmppath = f.name
         run(chat, f"save {tmppath}")
 
-        chat2 = CommandInterface()
+        chat2 = CommandInterface(FakeMidiOutput())
         run(chat2, f"load {tmppath}")
         assert "drums" in chat2.seq.patterns
         assert chat2.seq.bpm == 140

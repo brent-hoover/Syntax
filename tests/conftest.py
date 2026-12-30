@@ -2,25 +2,9 @@
 
 import subprocess
 import time
-from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
-
-
-@pytest.fixture(autouse=True)
-def _mock_midi_port(request):
-    """Mock the MIDI port for unit tests to avoid macOS port exhaustion.
-
-    Skipped for UI tests (test_ui.py) since the server manages its own port.
-    """
-    if "server" in request.fixturenames:
-        # UI tests use a real server — don't mock
-        yield
-        return
-    mock_port = MagicMock()
-    with patch("mido.open_output", return_value=mock_port):
-        yield
 
 
 @pytest.fixture(scope="session")

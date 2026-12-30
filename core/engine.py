@@ -2,7 +2,6 @@
 
 import json
 import logging
-import sys
 import threading
 import time
 from pathlib import Path
@@ -12,6 +11,7 @@ import mido
 from core.arrangement import Arrangement
 from core.constants import _GM_DRUM_DEFAULTS, DRUM_MAP, OCTAVE_PRESETS
 from core.helpers import _load_settings, midi_to_note_name
+from core.midi_output import MidiOutput
 from core.pattern import Pattern, remap_drum_notes
 from core.tracks import Track
 
@@ -19,7 +19,8 @@ logger = logging.getLogger(__name__)
 
 
 class Sequencer:
-    def __init__(self, port_name: str = "Chat Sequencer") -> None:
+    def __init__(self, port: MidiOutput) -> None:
+        self.port = port
         self.bpm = 120
         self.steps_per_beat = 4  # 16th notes
         self.playing = False
@@ -40,28 +41,6 @@ class Sequencer:
         # playback thread (_run / _fire_notes / swing Timer threads) and the
         # main thread (_all_notes_off via stop()).
         self._notes_lock = threading.Lock()
-
-        # mido installs open_output/get_output_names at import time via set_backend(),
-        # so ty cannot see them.
-        try:
-            self.port = mido.open_output(port_name, virtual=True)  # ty: ignore[missing-attribute]
-            logger.info("Opened virtual MIDI port: %s", port_name)
-            print(f"✓ Virtual MIDI port '{port_name}' created.")
-            print(f"  → In your Synth software : set MIDI input to '{port_name}'")
-        except Exception:
-            available = mido.get_output_names()  # ty: ignore[missing-attribute]
-            match = [p for p in available if port_name.lower() in p.lower()]
-            if match:
-                self.port = mido.open_output(match[0])  # ty: ignore[missing-attribute]
-                logger.info("Connected to existing MIDI port: %s", match[0])
-                print(f"✓ Connected to existing port '{match[0]}'")
-            else:
-                logger.error("Could not create virtual MIDI port. Available: %s", available)
-                print("✗ Could not create virtual port. Available ports:")
-                for p in available:
-                    print(f"    {p}")
-                print("  On Windows, install loopMIDI and create a port named 'Chat Sequencer'.")
-                sys.exit(1)
 
         self._listeners: list = []
         self._thread: threading.Thread | None = None

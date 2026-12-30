@@ -1,11 +1,21 @@
 """Tests for the FastAPI server endpoints and WebSocket."""
 
+import atexit
 import json
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
-from server import app, chat
+from tests.fake_midi_output import FakeMidiOutput
+
+# server opens its MIDI output on import, so the fake must be in place first.
+with patch("core.midi_output.open_midi_output", return_value=FakeMidiOutput()):
+    from server import _shutdown, app, chat
+
+# At exit the server autosaves to the checkout's .autosave.json, which would replace the
+# developer's own session with test state.
+atexit.unregister(_shutdown)
 
 
 @pytest.fixture(autouse=True)

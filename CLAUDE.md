@@ -87,7 +87,8 @@ core/
   helpers.py        — note_name_to_midi, midi_to_note_name, configure_logging, settings I/O
   pattern.py        — Pattern class (step sequence data model)
   tracks.py         — Track class (name, output, instrument, patch dict)
-  engine.py         — Sequencer (MIDI port, playback thread, _fire_notes routing)
+  midi_output.py    — open_midi_output (virtual port, or existing port fallback), MidiOutput protocol
+  engine.py         — Sequencer (playback thread, _fire_notes routing)
   interface.py      — CommandInterface (all commands, @-prefix dispatch, synth mode)
   synth_dispatch.py — SynthDispatcher (handles @synth_name set/params/preset/reset)
   theory.py         — Music theory bridge (wraps pytheory → MIDI integers)
@@ -117,7 +118,7 @@ ai.py               — ChatInterface class (AI via Claude API, tool-use)
 ### Core (`core/`)
 
 - **`Pattern`** — A named step sequence on a single MIDI channel. Steps hold `(note, velocity, gate_steps)` tuples. Serializable to/from dict for JSON save/load.
-- **`Sequencer`** — The playback engine. Opens a virtual MIDI port via `mido`, runs a timing thread that fires note_on/note_off messages. Has an event callback system (`add_listener`/`_notify`) for real-time state pushes and `get_state()` for snapshots.
+- **`Sequencer`** — The playback engine. Plays through the MIDI output port passed to it (entry points pass `open_midi_output()`, tests pass `FakeMidiOutput`), runs a timing thread that fires note_on/note_off messages. Has an event callback system (`add_listener`/`_notify`) for real-time state pushes and `get_state()` for snapshots.
 - **`CommandInterface`** (`core/interface.py`) — Command dispatcher. `handle(line)` returns `tuple[bool, list[str]]` (continue flag + output lines). Both CLI and web UI share this.
 
 ### Web UI (`server.py` + `static/`)

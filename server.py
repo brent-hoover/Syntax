@@ -15,6 +15,7 @@ from core.arrangement import Arrangement
 from core.constants import _GM_DRUM_DEFAULTS, DRUM_MAP
 from core.helpers import configure_logging
 from core.interface import CommandInterface, Macro, _command_registry
+from core.midi_output import open_midi_output
 from core.pattern import Pattern, remap_drum_notes
 from core.tracks import Track
 
@@ -24,7 +25,7 @@ logger = logging.getLogger(__name__)
 AUTOSAVE_PATH = Path(__file__).parent / ".autosave.json"
 
 app = FastAPI()
-chat = CommandInterface()
+chat = CommandInterface(open_midi_output())
 audio_engine = AudioEngine()
 chat.seq.audio = audio_engine
 

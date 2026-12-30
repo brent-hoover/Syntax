@@ -13,6 +13,7 @@ from audio.synths.subtr import SubtractiveVoice
 from audio.voice import Voice
 from core.pattern import Pattern
 from core.tracks import Track
+from tests.fake_midi_output import FakeMidiOutput
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -36,11 +37,10 @@ def subtr():
 
 @pytest.fixture()
 def sequencer():
-    """A minimal Sequencer with mocked MIDI port for synth dispatcher tests."""
+    """A minimal Sequencer with a fake MIDI output for synth dispatcher tests."""
     from core.interface import CommandInterface
 
-    with patch("mido.open_output", return_value=MagicMock()):
-        ci = CommandInterface()
+    ci = CommandInterface(FakeMidiOutput())
     return ci
 
 
@@ -279,8 +279,7 @@ class TestSynthDispatcher:
     def _make_chat(self):
         from core.interface import CommandInterface
 
-        # autouse _mock_midi_port fixture in conftest already patches mido.open_output
-        return CommandInterface()
+        return CommandInterface(FakeMidiOutput())
 
     def _setup_track(self, ci, track_name: str = "bass", instrument: str = "sine"):
         """Create a track with a given instrument via commands."""
@@ -390,7 +389,7 @@ class TestViewCommand:
     def _make_chat(self):
         from core.interface import CommandInterface
 
-        return CommandInterface()
+        return CommandInterface(FakeMidiOutput())
 
     def _setup_track(self, ci, track_name: str = "bass", instrument: str = "sine"):
         ci.handle(f"mktrack {track_name} audio")
@@ -618,7 +617,7 @@ class TestFireNotesRouting:
         self._fire_one_note(sequencer, track, audio)
         audio.note_on.assert_called_once_with(60, 100, "bass", patch={"attack": 0.1})
         assert [n[:2] for n in sequencer.seq.audio_active_notes] == [(60, "bass")]
-        sequencer.seq.port.send.assert_not_called()
+        assert sequencer.seq.port.sent == []
 
     def test_audio_track_without_instrument_plays_no_audio(self, sequencer):
         audio = MagicMock()
@@ -630,7 +629,7 @@ class TestFireNotesRouting:
         audio = MagicMock()
         self._fire_one_note(sequencer, Track("lead", output="midi", instrument="sine"), audio)
         audio.note_on.assert_not_called()
-        sequencer.seq.port.send.assert_called_once()
+        assert len(sequencer.seq.port.sent) == 1
 
     def test_audio_track_without_audio_engine_plays_no_audio(self, sequencer):
         self._fire_one_note(sequencer, Track("bass", output="audio", instrument="sine"), None)
@@ -640,4 +639,4 @@ class TestFireNotesRouting:
         audio = MagicMock()
         self._fire_one_note(sequencer, None, audio)
         audio.note_on.assert_not_called()
-        sequencer.seq.port.send.assert_called_once()
+        assert len(sequencer.seq.port.sent) == 1
