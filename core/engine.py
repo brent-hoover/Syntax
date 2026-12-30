@@ -70,7 +70,8 @@ class Sequencer:
         """Send note events for a pattern step, routing via track config.
 
         `now` is when the notes are due. They are sent at once, perhaps a little late,
-        but their gates count from it, so a late step does not lengthen its notes.
+        but their gates count from it, so a late step does not lengthen its notes. The
+        audio engine places its notes by it, so there they are not even late.
         `stop_event` belongs to the run the notes are part of (default: the current
         one). Once it is set nothing more is sent, even if a later run is playing.
         """
@@ -101,7 +102,9 @@ class Sequencer:
                     self.active_notes.append((note, pat.channel, off_time))
 
                 if audio is not None and audio_track is not None:
-                    audio.note_on(note, vel, audio_track.name, patch=dict(audio_track.patch))
+                    audio.note_on(
+                        note, vel, audio_track.name, patch=dict(audio_track.patch), due_time=now
+                    )
                     self.audio_active_notes.append((note, audio_track.name, off_time))
 
             note_name = midi_to_note_name(note, self.octave_offset)
@@ -174,6 +177,7 @@ class Sequencer:
             self._send(mido.Message("control_change", channel=ch, control=123, value=0))
         if self.audio is not None:
             for note, track_name, _t in audio_notes:
+                # No due time: this also discards a note that has not started yet
                 self.audio.note_off(note, track_name)
 
     def _kill_thread(self) -> None:
@@ -212,7 +216,7 @@ class Sequencer:
                     self._send(mido.Message("note_off", note=note, channel=ch, velocity=0))
                 if self.audio is not None:
                     for note, track_name in audio_expired:
-                        self.audio.note_off(note, track_name)
+                        self.audio.note_off(note, track_name, due_time=step_time)
 
                 if stop_event.is_set():
                     break

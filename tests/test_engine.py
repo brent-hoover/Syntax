@@ -456,12 +456,14 @@ class TimedMidiOutput(FakeMidiOutput):
             self.sent_at[message_type].append(self._clock.now - self._start)
 
 
-def simulate_run(monkeypatch, clock, pattern, listener=None) -> TimedMidiOutput:
+def simulate_run(monkeypatch, clock, pattern, listener=None, audio=None) -> TimedMidiOutput:
     """Play one run of `pattern` at 120 BPM on this thread, against the simulated clock."""
     monkeypatch.setattr("core.engine.time", clock)
     midi_output = TimedMidiOutput(clock)
     sequencer = Sequencer(midi_output)
     sequencer.patterns[pattern.name] = pattern
+    sequencer.audio = audio
+    sequencer.tracks["kit"] = Track("kit", output="both", instrument="drum")
     sequencer.add_listener(clock.stop_after_last_step)
     if listener is not None:
         sequencer.add_listener(lambda event: listener(sequencer, event))
@@ -608,3 +610,25 @@ def test_swing_delay_counts_from_the_scheduled_step(monkeypatch, swing_timer):
     assert [timer.interval for timer in swing_timer.pending] == pytest.approx(
         [swing_seconds - WAKE_DELAY_SECONDS]
     )
+
+
+def test_audio_notes_carry_the_times_of_their_steps(monkeypatch):
+    """The audio engine places notes by due time, so late wake-ups must not show in it."""
+    clock = SimulatedTime(last_step=3)
+    start = clock.now
+    audio = MagicMock()
+    pattern = every_step_pattern()
+    pattern.track = "kit"
+    simulate_run(monkeypatch, clock, pattern, audio=audio)
+    note_on_times = [call.kwargs["due_time"] - start for call in audio.note_on.call_args_list]
+    note_off_times = [call.kwargs["due_time"] - start for call in audio.note_off.call_args_list]
+    assert note_on_times == pytest.approx([step * STEP_SECONDS for step in range(4)])
+    assert note_off_times == pytest.approx([step * STEP_SECONDS for step in range(1, 4)])
+
+
+def test_stop_releases_audio_notes_at_once(sequencer):
+    """Without a due time the engine also discards a note that has not started."""
+    sequencer.audio = MagicMock()
+    sequencer.audio_active_notes = [(42, "kit", 1.0)]
+    sequencer._all_notes_off()
+    sequencer.audio.note_off.assert_called_once_with(42, "kit")
