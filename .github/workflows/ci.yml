@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # cffi and python-rtmidi have no wheels for Python 3.15, so uv sync compiles them.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libffi-dev libasound2-dev
       - uses: astral-sh/setup-uv@v4
       - run: uv sync
       - run: uv run ruff check .
@@ -30,18 +32,29 @@ jobs:
       - run: npx prettier --check static/
 
   test:
-    runs-on: ubuntu-latest
+    # On 26.04, importing sounddevice fails unless a PulseAudio server is running.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      # Headers to compile cffi and python-rtmidi (see lint), and PortAudio for sounddevice.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libffi-dev libasound2-dev libportaudio2
       - uses: astral-sh/setup-uv@v4
       - run: uv sync
       - run: uv run pytest tests/ --ignore=tests/test_ui.py -v
 
   test-ui:
-    runs-on: ubuntu-latest
+    # Playwright 1.58 does not support 26.04.
+    runs-on: ubuntu-24.04
+    env:
+      # ALSA's virtual MIDI port needs a kernel sequencer device; JACK's does not.
+      MIDO_BACKEND: mido.backends.rtmidi/UNIX_JACK
     steps:
       - uses: actions/checkout@v4
+      # As in test, plus the JACK headers that make python-rtmidi build its JACK support.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libffi-dev libasound2-dev libportaudio2 libjack-jackd2-dev jackd2
       - uses: astral-sh/setup-uv@v4
       - run: uv sync
+      # The server opens an audio device and a MIDI port on startup; this provides both.
+      - run: jackd --no-realtime -d dummy > /tmp/jackd.log 2>&1 &
       - run: uv run playwright install --with-deps chromium
       - run: uv run pytest tests/test_ui.py -v
