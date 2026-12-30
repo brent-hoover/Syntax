@@ -60,6 +60,7 @@ MIN_TEMPO = 1
 MAX_TEMPO = 999
 # 256 bars of 4/4: far above real use, low enough that filling a pattern stays quick.
 MAX_PATTERN_STEPS = 4096
+MAX_BAR = 9999
 
 
 @dataclass
@@ -351,7 +352,8 @@ class CommandInterface:
         self._emit(f"  > {line}")
         outer_output = self._output  # handle() starts a new list
         _, nested_output = self.handle(line)
-        self._output = outer_output + nested_output
+        outer_output.extend(nested_output)
+        self._output = outer_output
 
     def _require_args(self, args: str, required_count: int) -> None:
         """Abort the command when arguments are missing; the dispatcher then shows its usage."""
@@ -483,9 +485,7 @@ class CommandInterface:
 
         # Track-level mute
         if target in self.seq.tracks and target not in self.seq.patterns:
-            track = self.seq.tracks[target]
-            track.muted = not track.muted
-            self._emit(f"  ✓ Track '{target}' {'muted' if track.muted else 'unmuted'}")
+            self._toggle_track_mute(target)
             return
 
         if target not in self.seq.patterns:
@@ -503,6 +503,11 @@ class CommandInterface:
             else:
                 pat.muted_notes.add(note)
                 self._emit(f"  ✓ Muted {self._note_name(note)} in '{target}'")
+
+    def _toggle_track_mute(self, track_name: str) -> None:
+        track = self.seq.tracks[track_name]
+        track.muted = not track.muted
+        self._emit(f"  ✓ Track '{track_name}' {'muted' if track.muted else 'unmuted'}")
 
     @command(
         "unmute",
@@ -2281,8 +2286,9 @@ class CommandInterface:
                 self._emit(f"  Track '{track_name}' not found")
                 return True
             if len(parts) == 1:
-                # Track-level mute — fall through to cmd_mute
-                return False
+                # Not cmd_mute: it prefers a pattern of the same name
+                self._toggle_track_mute(track_name)
+                return True
             bars_str = parts[1]
             bars = self._parse_bars(bars_str)
             toggled = 0
@@ -2299,34 +2305,29 @@ class CommandInterface:
             # Track-level solo — fall through to cmd_solo
             return False
 
-        if cmd == "show":
-            self.seq._notify({"type": "ui", "arranger_show": args.strip()})
-            return True
-
-        if cmd == "hide":
-            self.seq._notify({"type": "ui", "arranger_hide": args.strip()})
+        if cmd in ("show", "hide"):
+            if not args:
+                self._emit(f"  Usage: {cmd} <track>")
+            elif args not in self.seq.tracks:
+                self._emit(f"  Track '{args}' not found")
+            else:
+                self.seq._notify({"type": "ui", f"arranger_{cmd}": args})
+                self._emit(f"  \u2713 Track '{args}' {'shown' if cmd == 'show' else 'hidden'}")
             return True
 
         if cmd == "focus":
-            self.seq._notify({"type": "ui", "arranger_goto": int(args.strip())})
+            if not args:
+                self._emit("  Usage: focus <bar>")
+                return True
+            bar = parse_whole_number(args, "bar", 0, MAX_BAR)
+            self.seq._notify({"type": "ui", "arranger_goto": bar})
             return True
 
         return False
 
     def _parse_bars(self, text: str) -> list[int]:
-        """Parse bar specifier (same syntax as parse_steps but no max)."""
-        bars: list[int] = []
-        for part in text.split(","):
-            part = part.strip()
-            if "-" in part:
-                m = re.match(r"(\d+)-(\d+)(?::(\d+))?", part)
-                if m:
-                    start, end = int(m.group(1)), int(m.group(2))
-                    stride = int(m.group(3)) if m.group(3) else 1
-                    bars.extend(range(start, end + 1, stride))
-            elif part.isdigit():
-                bars.append(int(part))
-        return bars
+        """Parse bar specifier (same syntax as parse_steps, without wrapping)."""
+        return parse_number_ranges(text, "bars", MAX_BAR)
 
     # ── Dispatcher ────────────────────────────────────────────────────────
 
@@ -2342,13 +2343,28 @@ class CommandInterface:
         if not line:
             return True, []
 
+        should_continue = True
+        try:
+            should_continue = self._dispatch(line)
+        except MissingArgumentsError:
+            cmd = line.split()[0].lower()
+            self._emit(f"Usage: {self._commands[cmd].usage}")
+        except InvalidArgumentError as e:
+            self._emit(f"  Error: {e}")
+        except Exception as e:
+            logger.error("Command error: %s", line, exc_info=True)
+            self._emit(f"  Error: {e}")
+        return should_continue, self._output
+
+    def _dispatch(self, line: str) -> bool:
+        """Run one command; return False if it ends the session."""
         # ── @ prefix: track-first synth commands ─────────────────────────
         if line.startswith("@"):
             token, _, rest = line[1:].partition(" ")
             track_name = token.lower()
             self._output.extend(self._synth_dispatcher.dispatch(track_name, rest.strip()))
             self._notify_state()
-            return True, self._output
+            return True
 
         cmd, _, args = line.partition(" ")
         cmd = cmd.lower()
@@ -2363,7 +2379,7 @@ class CommandInterface:
                 self._synth_dispatcher.dispatch(track_name, f"{cmd} {args}".strip())
             )
             self._notify_state()
-            return True, self._output
+            return True
 
         # ── Modal re-routing ─────────────────────────────────────────────
         # Commands whose meaning depends on self._mode.
@@ -2385,13 +2401,13 @@ class CommandInterface:
                 handled = self._handle_arranger(cmd, args)
                 if handled:
                     self._notify_state()
-                    return True, self._output
+                    return True
                 # fall through to pattern behaviour
             elif self._mode == "rack":
                 handled = self._handle_rack(cmd, args)
                 if handled:
                     self._notify_state()
-                    return True, self._output
+                    return True
                 # fall through for unimplemented rack commands
 
         logger.debug("cmd: %s %s", cmd, args)
@@ -2417,44 +2433,36 @@ class CommandInterface:
         }
         is_meta = cmd in self._META_COMMANDS
 
-        try:
-            if not is_meta:
-                snapshot = self._snapshot()
+        if not is_meta:
+            snapshot = self._snapshot()
 
-            cmd_def = self._commands.get(cmd)
-            if cmd_def is not None:
-                result = getattr(self, cmd_def.handler)(args)
-                if result is False:
-                    return False, self._output
-            elif cmd in self._macros:
-                self._run_macro(self._macros[cmd], args)
-            else:
-                self._emit(f"  Unknown command: {cmd}. Type 'help' for commands.")
+        cmd_def = self._commands.get(cmd)
+        if cmd_def is not None:
+            result = getattr(self, cmd_def.handler)(args)
+            if result is False:
+                return False
+        elif cmd in self._macros:
+            self._run_macro(self._macros[cmd], args)
+        else:
+            self._emit(f"  Unknown command: {cmd}. Type 'help' for commands.")
 
-            if not is_meta:
-                hist_id = self._next_id
-                self._next_id += 1
-                self._history.append((hist_id, line))
-                self._undo_stack.append((hist_id, snapshot))
-                self._redo_stack.clear()
-                if len(self._undo_stack) > self._max_undo:
-                    self._undo_stack = self._undo_stack[-self._max_undo :]
+        if not is_meta:
+            hist_id = self._next_id
+            self._next_id += 1
+            self._history.append((hist_id, line))
+            self._undo_stack.append((hist_id, snapshot))
+            self._redo_stack.clear()
+            if len(self._undo_stack) > self._max_undo:
+                self._undo_stack = self._undo_stack[-self._max_undo :]
 
-            if cmd in PATTERN_COMMANDS and args:
-                pat_name = args.split()[0]
-                if pat_name in self.seq.patterns:
-                    self._select_pattern(pat_name)
+        if cmd in PATTERN_COMMANDS and args:
+            pat_name = args.split()[0]
+            if pat_name in self.seq.patterns:
+                self._select_pattern(pat_name)
 
-            self._notify_state()
-        except MissingArgumentsError:
-            self._emit(f"Usage: {self._commands[cmd].usage}")
-        except InvalidArgumentError as e:
-            self._emit(f"  Error: {e}")
-        except Exception as e:
-            logger.error("Command error: %s %s", cmd, args, exc_info=True)
-            self._emit(f"  Error: {e}")
+        self._notify_state()
 
-        return True, self._output
+        return True
 
     def run(self) -> None:
         print("\n🎹 MIDI Chat Sequencer")

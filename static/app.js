@@ -39,6 +39,7 @@ function sequencer() {
             loop_end: null,
         },
         clipsByTrack: {},
+        hiddenArrangerTracks: {}, // {track name: true}, set by 'hide <track>' in arranger view
         song_mode: false,
         selectedClip: null,
         arrangerScrollLeft: 0,
@@ -104,7 +105,10 @@ function sequencer() {
                 this.patterns = msg.patterns;
                 this.bpm = msg.bpm;
                 this.playing = msg.playing;
-                if (msg.tracks) this.tracks = msg.tracks;
+                if (msg.tracks) {
+                    this.tracks = msg.tracks;
+                    this.forgetHiddenTracksThatAreGone();
+                }
                 if (msg.octave_offset !== undefined) this.octaveOffset = msg.octave_offset;
                 if (msg.drum_map) this.drumMap = msg.drum_map;
                 if (msg.arrangement) {
@@ -181,6 +185,8 @@ function sequencer() {
                 if (msg.rack_focus) {
                     this.rackTrack = msg.rack_focus;
                 }
+                if (msg.arranger_show) delete this.hiddenArrangerTracks[msg.arranger_show];
+                if (msg.arranger_hide) this.hiddenArrangerTracks[msg.arranger_hide] = true;
                 if (msg.arranger_goto !== undefined && this.$refs.arrTimeline) {
                     this.$refs.arrTimeline.scrollLeft = msg.arranger_goto * this.barWidth;
                 }
@@ -996,6 +1002,19 @@ function sequencer() {
                 .map(Number)
                 .reduce((a, b) => Math.max(a, b), 15);
             return maxMeasure + 5;
+        },
+
+        get visibleArrangerTracks() {
+            return Object.fromEntries(
+                Object.entries(this.tracks).filter(([name]) => !this.hiddenArrangerTracks[name]),
+            );
+        },
+
+        // Otherwise a new track with the name of a deleted hidden one would start hidden
+        forgetHiddenTracksThatAreGone() {
+            for (const name of Object.keys(this.hiddenArrangerTracks)) {
+                if (!this.tracks[name]) delete this.hiddenArrangerTracks[name];
+            }
         },
 
         _rebuildClipsByTrack() {
