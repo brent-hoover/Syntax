@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -191,19 +192,24 @@ class SynthDispatcher:
         preset_path = preset_dir / f"{preset_name}.json"
 
         if sub == "save":
-            preset_path.write_text(json.dumps(track.patch, indent=2))
+            patch, errors = _validate_preset(synth_name, params, track.patch)
+            if errors:
+                return _preset_errors(preset_name, "saved", errors)
+            preset_path.write_text(json.dumps(patch, indent=2))
             return [f"  ✓ Saved preset '{preset_name}' for {synth_name}"]
 
         if sub == "load":
             if not preset_path.exists():
                 return [f"  Preset '{preset_name}' not found"]
-            data = json.loads(preset_path.read_text())
+            try:
+                data = json.loads(preset_path.read_text())
+            except ValueError as e:
+                return _preset_errors(preset_name, "loaded", [f"invalid JSON: {e}"])
+            if not isinstance(data, dict):
+                return _preset_errors(preset_name, "loaded", ["expected a JSON object"])
             patch, errors = _validate_preset(synth_name, params, data)
             if errors:
-                return [
-                    f"  Preset '{preset_name}' not loaded, invalid values:",
-                    *(f"    {error}" for error in errors),
-                ]
+                return _preset_errors(preset_name, "loaded", errors)
             track.patch = patch
             self._seq._notify({"type": "ui", "synth_patch": track_name, "patch": dict(track.patch)})
             return [f"  ✓ Loaded preset '{preset_name}' into '{track_name}'"]
@@ -302,10 +308,15 @@ class SynthDispatcher:
         return output
 
 
+def _preset_errors(preset_name: str, action: str, errors: list[str]) -> list[str]:
+    """Format why a preset was not `action` ("saved" or "loaded")."""
+    return [f"  Preset '{preset_name}' not {action}:", *(f"    {error}" for error in errors)]
+
+
 def _validate_preset(
     instrument: str, params: dict[str, Param], stored: dict
 ) -> tuple[dict, list[str]]:
-    """Return (patch, errors) for a preset read from disk, including drum kit slots."""
+    """Return (patch, errors) for preset values, including drum kit slots."""
     patch, errors = _validate_stored_values(params, stored)
     if instrument != "drum":
         return patch, errors
@@ -322,13 +333,16 @@ def _validate_preset(
 def _validate_stored_values(params: dict[str, Param], stored: dict) -> tuple[dict, list[str]]:
     """Return a validated copy of `stored` and one error per invalid value.
 
-    Names without a Param are kept as they are: voices ignore them.
+    Names without a Param are kept, since voices ignore them, but must not be NaN or
+    infinite: the state broadcast would then be invalid JSON for the browser.
     """
     validated = dict(stored)
     errors: list[str] = []
     for name, value in stored.items():
         param = params.get(name)
         if param is None:
+            if isinstance(value, float) and not math.isfinite(value):
+                errors.append(f"{name}: expected a finite number, got {value}")
             continue
         # bool is an int subclass, so it would otherwise pass as a number.
         if isinstance(value, bool) or not isinstance(value, int | float | str):

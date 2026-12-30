@@ -105,6 +105,38 @@ class TestPresetLoad:
         assert "kick" in "\n".join(output)
         assert isinstance(interface.seq.tracks["drums"].patch["kick"], dict)
 
+    @pytest.mark.parametrize("text", ["{not json", "null", "[]"])
+    def test_file_that_is_not_a_json_object_is_reported(self, presets_dir, text):
+        interface = _interface_with_track("bass", "sine")
+        interface.handle("@bass set attack 0.5")
+        _write_preset(presets_dir, "sine", "broken", text)
+        _, output = interface.handle("@bass preset load broken")
+        assert "'broken' not loaded" in "\n".join(output)
+        assert interface.seq.tracks["bass"].patch == {"attack": 0.5}
+
+    def test_nan_under_unknown_name_is_rejected(self, presets_dir):
+        """A NaN anywhere in the patch makes the state broadcast invalid JSON for the browser."""
+        interface = _interface_with_track("bass", "sine")
+        _write_preset(presets_dir, "sine", "broken", '{"volum": NaN}')
+        _, output = interface.handle("@bass preset load broken")
+        assert "volum" in "\n".join(output)
+        assert interface.seq.tracks["bass"].patch == {}
+
+    def test_save_refuses_values_the_instrument_cannot_load(self, presets_dir):
+        """Changing instrument keeps the patch, so it can hold values from another synth."""
+        interface = _interface_with_track("lead", "wave")
+        interface.handle("@lead set detune 5")
+        interface.handle("@lead preset save mine")
+        interface.handle("instrument lead subtr")
+        interface.handle("@lead set detune -10")
+        interface.handle("instrument lead wave")
+
+        _, output = interface.handle("@lead preset save mine")
+
+        assert "detune" in "\n".join(output)
+        saved_preset = json.loads((presets_dir / "wave" / "mine.json").read_text())
+        assert saved_preset["detune"] == pytest.approx(5.0)
+
     def test_drum_preset_round_trip(self, presets_dir):
         interface = _interface_with_track("drums", "drum")
         interface.handle("@drums kit kick decay 0.9")
