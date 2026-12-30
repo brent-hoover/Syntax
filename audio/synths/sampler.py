@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
-import math
 
 import numpy as np
 
+from audio.envelope import LinearAdsr
 from audio.params import Param
+from audio.sample_playback import playhead_positions, read_interpolated
 from audio.voice import Voice
 
 logger = logging.getLogger(__name__)
@@ -66,12 +67,12 @@ class SamplerVoice(Voice):
         self._loop = str(self.p("loop")) == "on"
 
         sr = self.SAMPLE_RATE
-        self._attack_s = max(1, int(float(self.p("attack")) * sr))
-        self._release_s = max(1, int(float(self.p("release")) * sr))
-        self._env_level = 0.0
-        self._env_stage = "attack"
-        self._release_level = 0.0
-        self._env_count = 0
+        self._amp_envelope = LinearAdsr(
+            max(1, int(float(self.p("attack")) * sr)),
+            decay_samples=1,
+            sustain=1.0,
+            release_samples=max(1, int(float(self.p("release")) * sr)),
+        )
 
     # ── Sample loading ────────────────────────────────────────────────────
 
@@ -120,35 +121,12 @@ class SamplerVoice(Voice):
     def clear_cache(cls) -> None:
         cls._cache.clear()
 
-    # ── Envelope ──────────────────────────────────────────────────────────
-
-    def _next_env(self) -> float:
-        stage = self._env_stage
-        if stage == "attack":
-            self._env_level = self._env_count / self._attack_s
-            if self._env_count >= self._attack_s:
-                self._env_stage = "sustain"
-                self._env_level = 1.0
-        elif stage == "sustain":
-            self._env_level = 1.0
-        elif stage == "release":
-            t = self._env_count / self._release_s
-            self._env_level = self._release_level * (1.0 - t)
-            if self._env_count >= self._release_s:
-                self._env_level = 0.0
-                self.active = False
-                return 0.0
-        self._env_count += 1
-        return self._env_level
-
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
     def release(self) -> None:
         if not self._released:
             self._released = True
-            self._release_level = self._env_level
-            self._env_stage = "release"
-            self._env_count = 0
+            self._amp_envelope.release()
 
     # ── Render ────────────────────────────────────────────────────────────
 
@@ -157,35 +135,27 @@ class SamplerVoice(Voice):
         if not self.active:
             return np.zeros((frames, 2), dtype=np.float32)
 
-        vol = float(self.p("volume"))
-        out = np.zeros(frames, dtype=np.float32)
-        span = self._end_frame - self._start_frame
-        if span <= 0:
+        if self._end_frame <= self._start_frame:
             # Degenerate patch (start >= end) — nothing to play
             self.active = False
             return np.zeros((frames, 2), dtype=np.float32)
 
-        for i in range(frames):
-            env = self._next_env()
-            if not self.active:
-                break
+        positions = playhead_positions(self._playhead, self._inc, frames + 1)
+        if self._loop:
+            positions = self._wrap_into_loop(positions)
+        self._playhead = float(positions[-1])
+        positions = positions[:-1]
+        sounding = np.count_nonzero(positions < self._end_frame)
+        amp_env = self._amp_envelope.render(frames)
+        self.active = sounding == frames and not self._amp_envelope.is_finished
 
-            ph = self._playhead
-            if ph >= self._end_frame:
-                if self._loop:
-                    # Wrap playhead back to start
-                    ph = self._start_frame + math.fmod(ph - self._start_frame, span)
-                    self._playhead = ph
-                else:
-                    self.active = False
-                    break
+        out = np.zeros(frames)
+        out[:sounding] = read_interpolated(self._data, positions[:sounding], self._end_frame - 1)
+        out *= amp_env * self.amplitude * float(self.p("volume"))
+        return np.stack([out, out], axis=1).astype(np.float32)
 
-            # Linear interpolation between adjacent samples
-            idx0 = int(ph)
-            idx1 = min(idx0 + 1, self._end_frame - 1)
-            frac = ph - idx0
-            sample = self._data[idx0] + frac * (self._data[idx1] - self._data[idx0])
-            out[i] = sample * env * self.amplitude * vol
-            self._playhead += self._inc
-
-        return np.stack([out, out], axis=1)
+    def _wrap_into_loop(self, positions: np.ndarray) -> np.ndarray:
+        """Move positions past the end back to the start of the loop."""
+        span = self._end_frame - self._start_frame
+        looped = self._start_frame + (positions - self._start_frame) % span
+        return np.where(positions < self._end_frame, positions, looped)
