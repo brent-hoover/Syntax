@@ -242,3 +242,92 @@ class TestResetView:
 
         expect(fresh_page.locator(".rack-track-row")).to_have_count(1)
         expect(fresh_page.locator(".rack-track-row.selected")).to_have_count(0)
+
+
+def reload_page(page):
+    page.reload()
+    wait_until_connected(page)
+    return page
+
+
+def open_second_tab(page):
+    second_tab = page.context.new_page()
+    second_tab.goto(page.url)
+    wait_until_connected(second_tab)
+    return second_tab
+
+
+NEW_CONNECTIONS = [
+    pytest.param(reload_page, id="reload"),
+    pytest.param(open_second_tab, id="second-tab"),
+]
+
+
+@pytest.mark.parametrize("connect", NEW_CONNECTIONS)
+class TestNewConnectionShowsViewState:
+    def test_selected_pattern(self, fresh_page, connect):
+        run_command(fresh_page, "new drums 16 9", "Created pattern 'drums'")
+        run_command(fresh_page, "new bass 16 0", "Created pattern 'bass'")
+        run_command(fresh_page, "select bass", "Selected 'bass'")
+
+        connected_page = connect(fresh_page)
+
+        selected = connected_page.locator(".pattern-list-item.selected")
+        expect(selected).to_have_count(1)
+        expect(selected).to_contain_text("bass")
+
+    @pytest.mark.parametrize(
+        ("view", "view_selector"), [("arranger", ".arranger-view"), ("rack", ".rack-view")]
+    )
+    def test_active_view(self, fresh_page, connect, view, view_selector):
+        run_command(fresh_page, f"view {view}", f"View → {view}")
+
+        connected_page = connect(fresh_page)
+
+        expect(connected_page.locator(view_selector)).to_be_visible()
+        expect(connected_page.locator(".split-container")).to_be_hidden()
+
+    def test_rack_track_focus(self, fresh_page, connect):
+        run_command(fresh_page, "mktrack lead", "'lead'")
+        run_command(fresh_page, "select lead", "Rack focus → lead")
+
+        connected_page = connect(fresh_page)
+
+        expect(connected_page.locator(".rack-view")).to_be_visible()
+        expect(connected_page.locator(".rack-track-row.selected")).to_contain_text("lead")
+
+    def test_rack_sound_focus(self, fresh_page, connect):
+        run_command(fresh_page, "mktrack beat", "'beat'")
+        run_command(fresh_page, "instrument beat drum", "instrument → drum")
+        run_command(fresh_page, "select beat", "Rack focus → beat")
+        run_command(fresh_page, "focus kick", "Rack focus → beat → kick")
+
+        connected_page = connect(fresh_page)
+
+        expect(connected_page.locator(".rack-params-title")).to_have_text("beat › kick")
+
+
+class TestReconnectShowsViewState:
+    def test_view_and_selection_changed_while_disconnected(self, fresh_page):
+        run_command(fresh_page, "new drums 16 9", "Created pattern 'drums'")
+        run_command(fresh_page, "new bass 16 0", "Created pattern 'bass'")
+        run_command(fresh_page, "select drums", "Selected 'drums'")
+        second_tab = open_second_tab(fresh_page)
+        # Hold the reconnect until the second tab has changed the state.
+        fresh_page.evaluate(
+            """() => {
+                const ui = Alpine.$data(document.querySelector('main'));
+                ui.ws.onclose = null;
+                ui.ws.close();
+            }"""
+        )
+
+        run_command(second_tab, "select bass", "Selected 'bass'")
+        run_command(second_tab, "view arranger", "View → arranger")
+        expect(fresh_page.locator(".split-container")).to_be_visible()
+        fresh_page.evaluate("Alpine.$data(document.querySelector('main')).connect()")
+        wait_until_connected(fresh_page)
+
+        expect(fresh_page.locator(".arranger-view")).to_be_visible()
+        run_command(fresh_page, "view pattern", "View → pattern")
+        expect(fresh_page.locator(".pattern-list-item.selected")).to_contain_text("bass")

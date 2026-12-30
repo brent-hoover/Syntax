@@ -11,7 +11,7 @@ from tests.fake_midi_output import FakeMidiOutput
 
 # server opens its MIDI output on import, so the fake must be in place first.
 with patch("core.midi_output.open_midi_output", return_value=FakeMidiOutput()):
-    from server import _shutdown, app, chat
+    from server import _autosave, _shutdown, app, chat
 
 # At exit the server autosaves to the checkout's .autosave.json, which would replace the
 # developer's own session with test state.
@@ -212,3 +212,88 @@ class TestResetEvents:
         chat.handle("reset")
 
         assert {"type": "rack_focus", "track": None, "sound": None} in sequencer_events
+
+
+def _view_sent_to_new_connection() -> dict:
+    with TestClient(app).websocket_connect("/ws") as ws:
+        return json.loads(ws.receive_text())["view"]
+
+
+@pytest.mark.usefixtures("empty_session")
+class TestViewStateOnConnect:
+    def test_default_view(self):
+        assert _view_sent_to_new_connection() == {
+            "mode": "pattern",
+            "selected_pattern": None,
+            "rack_track": None,
+            "rack_sound": None,
+            "synth_focus": None,
+        }
+
+    @pytest.mark.parametrize("mode", ["pattern", "arranger", "rack"])
+    def test_mode(self, mode):
+        chat.handle(f"view {mode}")
+        assert _view_sent_to_new_connection()["mode"] == mode
+
+    @pytest.mark.parametrize("command_line", ["select bass", "put bass 0 C3", "new bass 8 0"])
+    def test_commands_that_select_a_pattern(self, command_line):
+        chat.handle("new bass 16 0")
+        chat.handle("new drums 16 9")
+        chat.handle(command_line)
+        assert _view_sent_to_new_connection()["selected_pattern"] == "bass"
+
+    def test_deleting_selected_pattern_selects_first_remaining(self):
+        chat.handle("new drums 16 9")
+        chat.handle("new bass 16 0")
+        chat.handle("delete bass")
+        assert _view_sent_to_new_connection()["selected_pattern"] == "drums"
+
+    def test_undone_delete_keeps_the_replacement_selection(self):
+        # Open tabs moved to "drums" on delete, and undo does not move them back.
+        chat.handle("new drums 16 9")
+        chat.handle("new bass 16 0")
+        chat.handle("delete bass")
+        chat.handle("undo")
+        assert "bass" in chat.seq.patterns
+        assert _view_sent_to_new_connection()["selected_pattern"] == "drums"
+
+    def test_uploaded_session_replaces_missing_selection(self):
+        chat.handle("new bass 16 0")
+        lead = {"name": "lead", "steps": 16, "channel": 0, "muted": False, "data": {}}
+        TestClient(app).post("/api/session", json={"bpm": 120, "patterns": {"lead": lead}})
+        assert _view_sent_to_new_connection()["selected_pattern"] == "lead"
+
+    def test_rack_focus(self):
+        chat.handle("mktrack beat")
+        chat.handle("instrument beat drum")
+        chat.handle("select beat")
+        chat.handle("focus kick")
+        view = _view_sent_to_new_connection()
+        assert (view["mode"], view["rack_track"], view["rack_sound"]) == ("rack", "beat", "kick")
+
+    def test_synth_focus(self):
+        chat.handle("mktrack lead")
+        chat.handle("instrument lead subtr")
+        chat.handle("synth lead")
+        assert _view_sent_to_new_connection()["synth_focus"] == "lead"
+
+        chat.handle("exit")
+        assert _view_sent_to_new_connection()["synth_focus"] is None
+
+
+@pytest.mark.usefixtures("empty_session")
+class TestViewStateIsNotSaved:
+    def test_absent_from_saved_state(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("server.AUTOSAVE_PATH", tmp_path / "autosave.json")
+        chat.handle("new bass 16 0")
+        chat.handle("view arranger")
+
+        _autosave()
+        autosaved = json.loads((tmp_path / "autosave.json").read_text())
+        chat.handle(f"save {tmp_path / 'saved.json'}")
+        saved = json.loads((tmp_path / "saved.json").read_text())
+        downloaded = TestClient(app).get("/api/session").json()
+        _, undo_snapshot = chat._undo_stack[-1]
+
+        for persisted in (autosaved, saved, downloaded, undo_snapshot):
+            assert "view" not in persisted

@@ -92,6 +92,7 @@ def _autoload():
 
 
 _autoload()
+chat.replace_missing_selection()
 
 
 def _shutdown():
@@ -146,8 +147,9 @@ async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
     clients.add(ws)
     logger.info("WebSocket client connected (%d total)", len(clients))
-    # Send full state on connect
-    await ws.send_text(json.dumps(chat.seq.get_state()))
+    # Send full state on connect. The view is part of the same message so that a
+    # select or view event broadcast at this moment cannot arrive between the two.
+    await ws.send_text(json.dumps({**chat.seq.get_state(), "view": chat.view_state()}))
     try:
         while True:
             data = await ws.receive_text()
@@ -286,6 +288,7 @@ async def load_session(req: dict):
     else:
         chat.seq.arrangement = Arrangement()
     chat.seq.song_mode = req.get("song_mode", False)
+    chat.replace_missing_selection()
     chat.seq.sync_audio()
     await broadcast(chat.seq.get_state())
     n_pat = len(chat.seq.patterns)

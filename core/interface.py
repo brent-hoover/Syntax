@@ -197,6 +197,7 @@ class CommandInterface:
         self._mode: str = "pattern"
         self._rack_track: str | None = None
         self._rack_sound: str | None = None  # drill-down into a kit sound
+        self._selected_pattern: str | None = None
         # Reentrant lock: guards shared mutable state (history, undo/redo stacks,
         # patterns, tracks) against concurrent calls from the WebSocket thread pool
         # and the AI endpoint. RLock allows the same thread to reacquire it
@@ -210,6 +211,28 @@ class CommandInterface:
 
     def _notify_state(self) -> None:
         self.seq._notify(self.seq.get_state())
+
+    def view_state(self) -> dict[str, str | None]:
+        """Return what the UI is showing, for a client that missed the one-time events.
+
+        Kept out of `Sequencer.get_state()`, which is also the undo snapshot.
+        """
+        return {
+            "mode": self._mode,
+            "selected_pattern": self._selected_pattern,
+            "rack_track": self._rack_track,
+            "rack_sound": self._rack_sound,
+            "synth_focus": self._synth_context[0] if self._synth_context else None,
+        }
+
+    def replace_missing_selection(self) -> None:
+        """Select the first pattern if the selected one is gone, as open tabs do on `state`."""
+        if self._selected_pattern not in self.seq.patterns:
+            self._selected_pattern = next(iter(self.seq.patterns), None)
+
+    def _select_pattern(self, name: str) -> None:
+        self._selected_pattern = name
+        self.seq._notify({"type": "ui", "select": name})
 
     def _snapshot(self) -> dict:
         return self.seq.get_state()
@@ -360,7 +383,7 @@ class CommandInterface:
         ch = int(parts[2]) if len(parts) > 2 else 0
         self.seq.patterns[name] = Pattern(name, steps, ch)
         self._emit(f"  ✓ Created pattern '{name}' ({steps} steps, channel {ch})")
-        self.seq._notify({"type": "ui", "select": name})
+        self._select_pattern(name)
 
     @command("list", "patterns", "show all patterns")
     def cmd_list(self, args: str) -> None:
@@ -1768,7 +1791,7 @@ class CommandInterface:
             self._emit("Usage: select <pattern>")
             return
         if args in self.seq.patterns:
-            self.seq._notify({"type": "ui", "select": args})
+            self._select_pattern(args)
             self._emit(f"  ✓ Selected '{args}'")
             return
         # If target is a track name, switch to rack mode and focus it
@@ -2216,7 +2239,9 @@ class CommandInterface:
 
     def handle(self, line: str) -> tuple[bool, list[str]]:
         with self._lock:
-            return self._handle_locked(line)
+            should_continue, output = self._handle_locked(line)
+            self.replace_missing_selection()
+            return should_continue, output
 
     def _handle_locked(self, line: str) -> tuple[bool, list[str]]:
         self._output = []
@@ -2325,7 +2350,7 @@ class CommandInterface:
             if cmd in PATTERN_COMMANDS and args:
                 pat_name = args.split()[0]
                 if pat_name in self.seq.patterns:
-                    self.seq._notify({"type": "ui", "select": pat_name})
+                    self._select_pattern(pat_name)
 
             self._notify_state()
         except MissingArgumentsError:
