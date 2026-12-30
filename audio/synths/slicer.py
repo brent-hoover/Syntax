@@ -10,7 +10,9 @@ import logging
 
 import numpy as np
 
+from audio.envelope import LinearAdsr
 from audio.params import Param
+from audio.sample_playback import playhead_positions, read_interpolated
 from audio.voice import Voice
 
 logger = logging.getLogger(__name__)
@@ -161,74 +163,34 @@ class SlicerVoice(Voice):
 
         # Envelope
         sr = self.SAMPLE_RATE
-        self._attack_s = max(1, int(float(self.p("attack")) * sr))
-        self._release_s = max(1, int(float(self.p("release")) * sr))
-        self._env_level = 0.0
-        self._env_stage = "attack"
-        self._env_count = 0
-        self._release_level = 0.0
-
-    def _next_env(self) -> float:
-        stage = self._env_stage
-        if stage == "attack":
-            self._env_level = self._env_count / self._attack_s
-            if self._env_count >= self._attack_s:
-                self._env_stage = "sustain"
-                self._env_level = 1.0
-        elif stage == "sustain":
-            self._env_level = 1.0
-        elif stage == "release":
-            t = self._env_count / self._release_s
-            self._env_level = self._release_level * (1.0 - t)
-            if self._env_count >= self._release_s:
-                self._env_level = 0.0
-                self.active = False
-                return 0.0
-        self._env_count += 1
-        return self._env_level
+        self._amp_envelope = LinearAdsr(
+            max(1, int(float(self.p("attack")) * sr)),
+            decay_samples=1,
+            sustain=1.0,
+            release_samples=max(1, int(float(self.p("release")) * sr)),
+        )
 
     def release(self) -> None:
         # A voice with nothing to play is finished on arrival and has no envelope
         if self.active and not self._released:
             self._released = True
-            self._release_level = self._env_level
-            self._env_stage = "release"
-            self._env_count = 0
+            self._amp_envelope.release()
 
     def render(self, frames: int) -> np.ndarray:
         if not self.active:
             return np.zeros((frames, 2), dtype=np.float32)
 
-        out = np.zeros(frames, dtype=np.float32)
-        data = self._data
-        vol = self._vol
-        inc = self._inc
-        start = self._slice_start
-        end = self._slice_end
+        positions = playhead_positions(self._playhead, self._inc, frames + 1)
+        self._playhead = float(positions[-1])
+        positions = positions[:-1]
+        is_in_slice = (
+            positions >= self._slice_start if self._inc < 0 else positions < self._slice_end
+        )
+        sounding = np.count_nonzero(is_in_slice)
+        amp_env = self._amp_envelope.render(frames)
+        self.active = sounding == frames and not self._amp_envelope.is_finished
 
-        for i in range(frames):
-            env = self._next_env()
-            if not self.active:
-                break
-
-            ph = self._playhead
-            # Check bounds (forward or reverse)
-            if inc > 0 and ph >= end:
-                self.active = False
-                break
-            if inc < 0 and ph < start:
-                self.active = False
-                break
-
-            # Linear interpolation
-            idx0 = int(ph)
-            if idx0 < 0 or idx0 >= len(data):
-                self.active = False
-                break
-            idx1 = min(idx0 + 1, len(data) - 1)
-            frac = ph - idx0
-            sample = data[idx0] + frac * (data[idx1] - data[idx0])
-            out[i] = sample * env * self.amplitude * vol
-            self._playhead += inc
-
-        return np.stack([out, out], axis=1)
+        out = np.zeros(frames)
+        out[:sounding] = read_interpolated(self._data, positions[:sounding], len(self._data) - 1)
+        out *= amp_env * self.amplitude * self._vol
+        return np.stack([out, out], axis=1).astype(np.float32)
