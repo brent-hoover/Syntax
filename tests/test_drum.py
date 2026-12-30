@@ -783,6 +783,18 @@ class TestDrumMapMovesHits:
         chat.handle("drummap kick 40")
         assert self._notes(chat.seq.patterns["beat"]) == {0: [36]}
 
+    def test_kit_is_ignored_on_midi_only_drum_track(self, chat):
+        """The kit does not play there, so 'ride' keeps its hits despite having no slot."""
+        chat.handle("output drums midi")
+        chat.handle("new beat 16 0")
+        chat.handle("assign beat drums")
+        chat.handle("drummap ride 36")
+        chat.handle("put beat 0 ride")
+        chat.handle("drummap kick 40")
+        assert self._notes(chat.seq.patterns["beat"]) == {0: [36]}
+        chat.handle("drummap ride 41")
+        assert self._notes(chat.seq.patterns["beat"]) == {0: [41]}
+
     @pytest.mark.parametrize("note", ["128", "20000", "C-5", "C20"])
     def test_note_outside_midi_range_is_rejected(self, chat, beat, note):
         drum_map_before = dict(DRUM_MAP)

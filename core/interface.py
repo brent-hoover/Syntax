@@ -1699,9 +1699,14 @@ class CommandInterface:
         return moved_hits
 
     def _drum_kit(self, pat: Pattern) -> dict | None:
-        """Return the kit that plays `pat`, or None if its track is not a drum track."""
+        """Return the kit that plays `pat`, or None if its track is not a drum track.
+
+        The kit is empty when the track sends only MIDI, because its slots are not heard.
+        """
         track = self.seq.tracks.get(pat.track) if pat.track else None
-        return track.patch if track is not None and track.instrument == "drum" else None
+        if track is None or track.instrument != "drum":
+            return None
+        return track.patch if track.sends_audio else {}
 
     @command("describe", "other", "show compact song overview")
     def cmd_describe(self, args: str) -> None:
