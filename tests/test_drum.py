@@ -775,6 +775,54 @@ class TestKitCommands:
         chat.handle("exit")
 
 
+class TestKitValidation:
+    @pytest.mark.parametrize(
+        ("sound", "param", "bad_value"),
+        [
+            ("kick", "volume", "bad"),
+            ("kick", "volume", "nan"),
+            ("clap", "hp_freq", "0"),
+            ("snare", "noise_cutoff", "0"),
+            ("hihat", "resonance", "-0.05"),
+        ],
+    )
+    def test_invalid_value_keeps_previous(self, chat, sound, param, bad_value):
+        before = chat.seq.tracks["drums"].patch[sound][param]
+        _, output = chat.handle(f"@drums kit {sound} {param} {bad_value}")
+        assert f"Error setting '{param}'" in "\n".join(output)
+        assert chat.seq.tracks["drums"].patch[sound][param] == before
+
+    def test_unknown_param_is_rejected(self, chat):
+        _, output = chat.handle("@drums kit kick decya 0.5")
+        assert "Unknown param 'decya'" in "\n".join(output)
+        assert "decya" not in chat.seq.tracks["drums"].patch["kick"]
+
+    def test_unmatched_trailing_param_is_an_error(self, chat):
+        before = copy.deepcopy(chat.seq.tracks["drums"].patch["kick"])
+        _, output = chat.handle("@drums kit kick decay 0.5 pan")
+        assert "Usage" in "\n".join(output)
+        assert chat.seq.tracks["drums"].patch["kick"] == before
+
+    def test_default_kit_is_valid(self):
+        from audio.synths.drum import DEFAULT_808_KIT, KIT_PARAMS
+
+        for slot in DEFAULT_808_KIT.values():
+            for name, value in slot.items():
+                assert KIT_PARAMS[name].validate(str(value)) == value
+
+    @pytest.mark.parametrize("limit", ["min", "max"])
+    def test_every_engine_renders_at_param_limits(self, limit):
+        """The declared ranges exist so that no accepted value can break the audio thread."""
+        from audio.synths.drum import KIT_PARAMS, DrumVoice
+        from audio.synths.drum.engines import ENGINE_REGISTRY
+
+        numeric = {n: p for n, p in KIT_PARAMS.items() if n not in ("engine", "file")}
+        slot = {name: getattr(param, limit) for name, param in numeric.items()}
+        for engine in ENGINE_REGISTRY:
+            kit = {"kick": {**slot, "engine": engine}}
+            assert np.all(np.isfinite(DrumVoice(36, 127, kit).render(1024))), engine
+
+
 # ── Instrument Assignment ──────────────────────────────────────────────────
 
 

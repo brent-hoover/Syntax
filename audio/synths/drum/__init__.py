@@ -40,6 +40,46 @@ def _slot(engine: str, **kwargs: float | str) -> dict:
     return defaults
 
 
+# Every param a kit slot can hold. Shared ranges come from the drum synth design spec;
+# engine ranges keep each engine's math finite (e.g. hp_freq 0 divides by zero).
+KIT_PARAMS: dict[str, Param] = {
+    # Shared by every engine
+    "engine": Param(default="pitch_sweep", choices=list(ENGINE_REGISTRY)),
+    "file": Param(default=""),
+    "pitch": Param(default=0.0, min=-24.0, max=24.0, unit="semitones"),
+    "volume": Param(default=1.0, min=0.0, max=1.0),
+    "pan": Param(default=0.0, min=-1.0, max=1.0),
+    "attack": Param(default=0.001, min=0.0, max=1.0, unit="s"),
+    "decay": Param(default=0.3, min=0.01, max=5.0, unit="s"),
+    "cutoff": Param(default=20000.0, min=20.0, max=20000.0, unit="Hz"),
+    "resonance": Param(default=0.0, min=0.0, max=0.99),
+    # PitchSweep (a negative range sweeps up)
+    "sweep_range": Param(default=105.0, min=-20000.0, max=20000.0, unit="Hz"),
+    "sweep_time": Param(default=0.08, min=0.0, max=5.0, unit="s"),
+    "click": Param(default=0.5, min=0.0, max=1.0),
+    # ToneNoise
+    "noise_mix": Param(default=0.6, min=0.0, max=1.0),
+    "tone_freq": Param(default=180.0, min=20.0, max=20000.0, unit="Hz"),
+    "noise_cutoff": Param(default=5000.0, min=20.0, max=20000.0, unit="Hz"),
+    # Metallic
+    "num_oscs": Param(default=6.0, min=1.0, max=6.0),
+    "freq_base": Param(default=400.0, min=20.0, max=20000.0, unit="Hz"),
+    "freq_spread": Param(default=1.5, min=0.1, max=10.0),
+    "bp_freq": Param(default=10000.0, min=20.0, max=20000.0, unit="Hz"),
+    "bp_q": Param(default=1.0, min=0.1, max=20.0),
+    # NoiseBurst
+    "bursts": Param(default=3.0, min=1.0, max=16.0),
+    "burst_gap": Param(default=0.02, min=0.0, max=1.0, unit="s"),
+    "hp_freq": Param(default=1000.0, min=20.0, max=20000.0, unit="Hz"),
+    # DualOsc
+    "freq1": Param(default=560.0, min=20.0, max=20000.0, unit="Hz"),
+    "freq2": Param(default=845.0, min=20.0, max=20000.0, unit="Hz"),
+    "mix": Param(default=0.5, min=0.0, max=1.0),
+    # Ping
+    "click_mix": Param(default=0.3, min=0.0, max=1.0),
+}
+
+
 DEFAULT_808_KIT: dict[str, dict] = {
     # PitchSweep sounds
     "kick": _slot(

@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import contextlib
 import copy
 import json
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from audio.synths.drum import DEFAULT_808_KIT
+from audio.synths.drum import DEFAULT_808_KIT, KIT_PARAMS
 
 if TYPE_CHECKING:
+    from audio.params import Param
     from core.engine import Sequencer
 
 logger = logging.getLogger(__name__)
@@ -196,12 +196,13 @@ class SynthDispatcher:
             if not preset_path.exists():
                 return [f"  Preset '{preset_name}' not found"]
             data = json.loads(preset_path.read_text())
-            # Validate each value against the param schema
-            for k, v in data.items():
-                if k in params:
-                    with contextlib.suppress(ValueError):
-                        data[k] = params[k].validate(str(v))
-            track.patch = data
+            patch, errors = _validate_preset(synth_name, params, data)
+            if errors:
+                return [
+                    f"  Preset '{preset_name}' not loaded, invalid values:",
+                    *(f"    {error}" for error in errors),
+                ]
+            track.patch = patch
             self._seq._notify({"type": "ui", "synth_patch": track_name, "patch": dict(track.patch)})
             return [f"  ✓ Loaded preset '{preset_name}' into '{track_name}'"]
 
@@ -247,8 +248,10 @@ class SynthDispatcher:
             return output
 
         # Two+ args: set param(s)
-        if len(args) < 3:
-            return [f"  Usage: @{track_name} kit {sound_name} <param> <value>"]
+        if len(args) % 2 == 0:
+            return [
+                f"  Usage: @{track_name} kit {sound_name} <param> <value> [<param> <value> ...]"
+            ]
 
         output: list[str] = []
         i = 1
@@ -280,14 +283,57 @@ class SynthDispatcher:
                 continue
 
             # Numeric params
-            try:
-                value = float(raw_val)
-                slot[param_name] = value
-                output.append(f"  {track_name}.{sound_name}.{param_name} = {value}")
-            except ValueError:
-                slot[param_name] = raw_val
-                output.append(f"  {track_name}.{sound_name}.{param_name} = {raw_val}")
             i += 2
+            param = KIT_PARAMS.get(param_name)
+            if param is None:
+                output.append(
+                    f"  Unknown param '{param_name}'. Available: {', '.join(sorted(KIT_PARAMS))}"
+                )
+                continue
+            try:
+                slot[param_name] = param.validate(raw_val)
+                output.append(f"  {track_name}.{sound_name}.{param_name} = {slot[param_name]}")
+            except ValueError as e:
+                output.append(f"  Error setting '{param_name}': {e}")
 
         self._seq._notify({"type": "ui", "synth_patch": track_name, "patch": dict(track.patch)})
         return output
+
+
+def _validate_preset(
+    instrument: str, params: dict[str, Param], stored: dict
+) -> tuple[dict, list[str]]:
+    """Return (patch, errors) for a preset read from disk, including drum kit slots."""
+    patch, errors = _validate_stored_values(params, stored)
+    if instrument != "drum":
+        return patch, errors
+
+    for name, slot in stored.items():
+        if isinstance(slot, dict):
+            patch[name], slot_errors = _validate_stored_values(KIT_PARAMS, slot)
+            errors.extend(f"{name}.{error}" for error in slot_errors)
+        elif name in DEFAULT_808_KIT:
+            errors.append(f"{name}: expected a kit slot, got {slot!r}")
+    return patch, errors
+
+
+def _validate_stored_values(params: dict[str, Param], stored: dict) -> tuple[dict, list[str]]:
+    """Return a validated copy of `stored` and one error per invalid value.
+
+    Names without a Param are kept as they are: voices ignore them.
+    """
+    validated = dict(stored)
+    errors: list[str] = []
+    for name, value in stored.items():
+        param = params.get(name)
+        if param is None:
+            continue
+        # bool is an int subclass, so it would otherwise pass as a number.
+        if isinstance(value, bool) or not isinstance(value, int | float | str):
+            errors.append(f"{name}: expected a number or text, got {value!r}")
+            continue
+        try:
+            validated[name] = param.validate(str(value))
+        except ValueError as e:
+            errors.append(f"{name}: {e}")
+    return validated, errors
