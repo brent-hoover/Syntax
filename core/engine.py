@@ -41,6 +41,8 @@ class Sequencer:
         # playback thread (_run / _fire_notes / swing Timer threads) and the
         # main thread (_all_notes_off via stop()).
         self._notes_lock = threading.Lock()
+        # Makes a stop() that races the end of a song clean up only once
+        self._transport_lock = threading.Lock()
 
         self._listeners: list = []
         self._thread: threading.Thread | None = None
@@ -196,6 +198,9 @@ class Sequencer:
                     break
 
                 if self.song_mode:
+                    if self._is_song_over():
+                        self._end_song()
+                        break
                     self._run_song_step(now)
                 else:
                     self._run_pattern_step(now)
@@ -267,19 +272,23 @@ class Sequencer:
                         kwargs={"step": cur, "swing": sw_val},
                     ).start()
 
+    def _is_song_over(self) -> bool:
+        """True once the current step is past the last measure that has clips."""
+        measure = self.current_step // self.arrangement.measure_steps
+        return measure > max(self.arrangement.clips, default=-1)
+
+    def _end_song(self) -> None:
+        """Stop from the playback thread, which cannot use stop(): that joins this thread."""
+        if not self._claim_stop():
+            return  # stop() got here first and does the cleanup
+        logger.info("Song ended")
+        self._stop_event.set()
+        self._finish_stop()
+
     def _run_song_step(self, now: float) -> None:
         """Fire clips from the arrangement at the current step (song mode)."""
-        if not self.arrangement.clips:
-            self.stop()
-            return
-
         measure = self.current_step // self.arrangement.measure_steps
         step_within_measure = self.current_step % self.arrangement.measure_steps
-
-        last_measure = max(self.arrangement.clips.keys())
-        if measure > last_measure:
-            self.stop()
-            return
 
         measure_clips = self.arrangement.clips.get(measure, {})
         for _track_name, clip in measure_clips.items():
@@ -312,17 +321,27 @@ class Sequencer:
         return f"▶ Playing at {self.bpm} BPM"
 
     def stop(self) -> str | None:
-        if not self.playing:
+        if not self._claim_stop():
             return None
         logger.info("Stopping playback")
-        self.playing = False
         self._kill_thread()
+        self._finish_stop()
+        return "⏹ Stopped"
+
+    def _claim_stop(self) -> bool:
+        """Mark playback as stopped. False if it already was, so there is nothing to clean up."""
+        with self._transport_lock:
+            was_playing = self.playing
+            self.playing = False
+        return was_playing
+
+    def _finish_stop(self) -> None:
         self._all_notes_off()  # clears active_notes and audio_active_notes
         self._notify({"type": "transport", "playing": False, "bpm": self.bpm})
-        return "⏹ Stopped"
 
     def close(self) -> None:
         self.stop()
+        self._kill_thread()  # a song that just ended may still be sending its note-offs
         self.port.close()
         logger.info("MIDI port closed")
 

@@ -49,6 +49,27 @@ def play_through_step(sequencer, last_step):
     sequencer.stop()
 
 
+def record_transport(sequencer) -> list[bool]:
+    """Collect the `playing` value of every transport event."""
+    transport: list[bool] = []
+
+    def watch_transport(event):
+        if event["type"] == "transport":
+            transport.append(event["playing"])
+
+    sequencer.add_listener(watch_transport)
+    return transport
+
+
+def play_to_song_end(sequencer):
+    """Play in song mode until the playback thread ends by itself."""
+    sequencer.song_mode = True
+    sequencer.play()
+    playback_thread = sequencer._thread
+    playback_thread.join(PLAYBACK_TIMEOUT_SECONDS)
+    assert not playback_thread.is_alive(), "playback did not end with the song"
+
+
 def test_construction_does_not_open_a_midi_port(midi_output):
     with patch("mido.open_output") as open_output:
         Sequencer(midi_output)
@@ -121,6 +142,79 @@ def test_song_mode_plays_only_arranged_patterns(sequencer, midi_output):
     play_through_step(sequencer, last_step=1)
 
     assert [m.note for m in midi_output.sent_of_type("note_on")] == [60]
+
+
+def test_song_end_releases_a_note_that_is_still_sounding(sequencer, midi_output, caplog):
+    pattern = add_pattern(sequencer)
+    pattern.data = {15: [(60, 100, 8)]}
+    sequencer.arrangement.set_clip(0, "lead_track", Clip(pattern="lead"))
+    transport = record_transport(sequencer)
+
+    play_to_song_end(sequencer)
+
+    assert [m.note for m in midi_output.sent_of_type("note_off")] == [60]
+    assert not sequencer.playing
+    assert transport == [True, False]
+    assert "Exception in playback thread" not in caplog.text
+
+
+def test_empty_arrangement_stops_playback(sequencer, caplog):
+    transport = record_transport(sequencer)
+
+    play_to_song_end(sequencer)
+
+    assert not sequencer.playing
+    assert transport == [True, False]
+    assert "Exception in playback thread" not in caplog.text
+
+
+def test_song_plays_again_from_the_start_after_it_ended(sequencer, midi_output):
+    pattern = add_pattern(sequencer)
+    pattern.data = {0: [(60, 100, 1)]}
+    sequencer.arrangement.set_clip(0, "lead_track", Clip(pattern="lead"))
+    transport = record_transport(sequencer)
+
+    play_to_song_end(sequencer)
+    play_to_song_end(sequencer)
+
+    assert [m.note for m in midi_output.sent_of_type("note_on")] == [60, 60]
+    assert transport == [True, False, True, False]
+
+
+def test_stop_after_song_end_does_not_report_a_second_stop(sequencer):
+    transport = record_transport(sequencer)
+    play_to_song_end(sequencer)
+
+    assert sequencer.stop() is None
+    assert transport == [True, False]
+
+
+def test_close_waits_for_a_song_that_is_ending():
+    """The ending song still sends note-offs, which must not reach a closed port."""
+    is_silencing = threading.Event()
+    may_finish = threading.Event()
+
+    class BlockingMidiOutput(FakeMidiOutput):
+        def send(self, message, /) -> None:
+            is_silencing.set()
+            may_finish.wait(PLAYBACK_TIMEOUT_SECONDS)
+            assert not self.is_closed
+            super().send(message)
+
+    midi_output = BlockingMidiOutput()
+    sequencer = Sequencer(midi_output)
+    sequencer.song_mode = True
+    sequencer.play()
+    # An empty song sends nothing until it ends and silences the channels
+    assert is_silencing.wait(PLAYBACK_TIMEOUT_SECONDS)
+    closing = threading.Thread(target=sequencer.close)
+    closing.start()
+    closing.join(0.05)
+    may_finish.set()
+    closing.join(PLAYBACK_TIMEOUT_SECONDS)
+
+    assert midi_output.is_closed
+    assert len(midi_output.sent_of_type("control_change")) == 16
 
 
 def test_close_closes_the_midi_output(sequencer, midi_output):
