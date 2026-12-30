@@ -307,6 +307,60 @@ class TestNewConnectionShowsViewState:
         expect(connected_page.locator(".rack-params-title")).to_have_text("beat › kick")
 
 
+class TestArrangerTrackVisibility:
+    def test_hide_and_show_a_track(self, fresh_page):
+        run_command(fresh_page, "mktrack lead", "Track 'lead' created")
+        run_command(fresh_page, "mktrack bass", "Track 'bass' created")
+        run_command(fresh_page, "view arranger", "View → arranger")
+        headers = fresh_page.locator(".arr-track-row .arr-tname")
+        timeline_rows = fresh_page.locator(".arr-rows .arr-row")
+        expect(headers).to_contain_text(["lead", "bass"])
+
+        run_command(fresh_page, "hide lead", "Track 'lead' hidden")
+        expect(headers).to_have_count(1)
+        expect(headers).to_contain_text(["bass"])
+        expect(timeline_rows).to_have_count(1)
+
+        run_command(fresh_page, "show lead", "Track 'lead' shown")
+        expect(headers).to_contain_text(["lead", "bass"])
+        expect(timeline_rows).to_have_count(2)
+
+    def test_a_hidden_track_is_hidden_in_a_new_tab(self, fresh_page):
+        run_command(fresh_page, "mktrack lead", "Track 'lead' created")
+        run_command(fresh_page, "mktrack bass", "Track 'bass' created")
+        run_command(fresh_page, "view arranger", "View → arranger")
+        run_command(fresh_page, "hide lead", "Track 'lead' hidden")
+
+        second_tab = open_second_tab(fresh_page)
+
+        expect(second_tab.locator(".arr-track-row .arr-tname")).to_have_count(1)
+        expect(second_tab.locator(".arr-track-row .arr-tname")).to_contain_text(["bass"])
+
+    def test_hiding_a_track_closes_the_details_of_its_clip(self, fresh_page):
+        run_command(fresh_page, "new beat 16 9", "Created pattern 'beat'")
+        run_command(fresh_page, "mktrack lead", "Track 'lead' created")
+        run_command(fresh_page, "view arranger", "View → arranger")
+        run_command(fresh_page, "put lead 0 beat", "beat → lead bars 0")
+        fresh_page.locator(".arr-rows .clip").click()
+        clip_detail = fresh_page.locator(".clip-detail")
+        expect(clip_detail).to_be_visible()
+
+        run_command(fresh_page, "hide lead", "Track 'lead' hidden")
+
+        expect(clip_detail).to_be_hidden()
+
+    def test_a_new_track_is_not_hidden_by_a_deleted_one(self, fresh_page):
+        run_command(fresh_page, "mktrack lead", "Track 'lead' created")
+        run_command(fresh_page, "view arranger", "View → arranger")
+        run_command(fresh_page, "hide lead", "Track 'lead' hidden")
+        run_command(fresh_page, "reset", "Reset —")
+
+        run_command(fresh_page, "mktrack lead", "Track 'lead' created")
+        run_command(fresh_page, "view arranger", "View → arranger")
+
+        expect(fresh_page.locator(".arr-track-row .arr-tname")).to_contain_text(["lead"])
+
+
 class TestReconnectShowsViewState:
     def test_view_and_selection_changed_while_disconnected(self, fresh_page):
         run_command(fresh_page, "new drums 16 9", "Created pattern 'drums'")

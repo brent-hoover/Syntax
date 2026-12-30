@@ -398,7 +398,7 @@
                             class="arr-corner"
                             x-text="'Track \u00B7 ' + arrangement.measure_steps + ' steps \u00B7 4/4'"
                         ></div>
-                        <template x-for="(track, name) in tracks" :key="name">
+                        <template x-for="(track, name) in visibleArrangerTracks" :key="name">
                             <div class="arr-track-row">
                                 <div class="arr-track-info">
                                     <div class="arr-tname">
@@ -452,7 +452,7 @@
 
                         <!-- Track rows with clips -->
                         <div class="arr-rows">
-                            <template x-for="(track, name) in tracks" :key="name">
+                            <template x-for="(track, name) in visibleArrangerTracks" :key="name">
                                 <div class="arr-row">
                                     <!-- Background cells -->
                                     <template x-for="bar in totalBars" :key="bar">

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from core.arrangement import Clip
 from core.interface import CommandInterface
 from tests.fake_midi_output import FakeMidiOutput
 
@@ -110,6 +111,107 @@ class TestArrangerMute:
         out = run(chat, "mute perc 5")
         assert any("0 clip" in line for line in out)
 
+    def test_mute_without_bars_mutes_the_track_not_a_pattern_of_the_same_name(self, chat):
+        run(chat, "mktrack drums")
+        out = run(chat, "mute drums")
+        assert out == ["  \u2713 Track 'drums' muted"]
+        assert chat.seq.tracks["drums"].muted is True
+        assert chat.seq.patterns["drums"].muted is False
+
+    def test_mute_without_bars_can_be_undone(self, chat):
+        run(chat, "mktrack lead")
+        run(chat, "mute lead")
+        run(chat, "undo")
+        assert chat.seq.tracks["lead"].muted is False
+        run(chat, "redo")
+        assert chat.seq.tracks["lead"].muted is True
+
+
+# ── show / hide ────────────────────────────────────────────────────────────
+
+
+class TestArrangerShowHide:
+    @pytest.mark.parametrize(
+        ("line", "event_key"), [("show perc", "arranger_show"), ("hide perc", "arranger_hide")]
+    )
+    def test_tells_the_ui_which_track(self, chat, line, event_key):
+        events = []
+        chat.seq.add_listener(events.append)
+        out = run(chat, line)
+        assert {"type": "ui", event_key: "perc"} in events
+        assert out == [f"  \u2713 Track 'perc' {'shown' if 'show' in line else 'hidden'}"]
+
+    def test_hidden_tracks_are_part_of_the_view_state(self, chat):
+        run(chat, "mktrack lead")
+        run(chat, "hide perc")
+        run(chat, "hide lead")
+        assert chat.view_state()["hidden_tracks"] == ["lead", "perc"]
+        run(chat, "show perc")
+        assert chat.view_state()["hidden_tracks"] == ["lead"]
+
+    def test_a_deleted_track_is_forgotten(self, chat):
+        run(chat, "hide perc")
+        run(chat, "reset")
+        run(chat, "mktrack perc")
+        assert chat.view_state()["hidden_tracks"] == []
+
+    @pytest.mark.parametrize("command", ["show", "hide"])
+    def test_needs_an_existing_track(self, chat, command):
+        events = []
+        chat.seq.add_listener(events.append)
+        assert run(chat, command) == [f"  Usage: {command} <track>"]
+        assert run(chat, f"{command} nope") == ["  Track 'nope' not found"]
+        assert not any("arranger_show" in e or "arranger_hide" in e for e in events)
+
+
+# ── Invalid values ─────────────────────────────────────────────────────────
+
+
+class TestArrangerInvalidValues:
+    @pytest.mark.parametrize(
+        ("line", "output"),
+        [
+            ("focus", "  Usage: focus <bar>"),
+            ("focus drums", "  Error: bar must be a whole number of at least 0, got 'drums'"),
+            ("put perc x drums", "  Error: bars must be like 0,4,8 or 0-15 or 0-15:2, got 'x'"),
+            (
+                "put perc 0-8:0 drums",
+                "  Error: bars must be like 0,4,8 or 0-15 or 0-15:2, got '0-8:0'",
+            ),
+            ("clear perc x", "  Error: bars must be like 0,4,8 or 0-15 or 0-15:2, got 'x'"),
+            ("mute perc x", "  Error: bars must be like 0,4,8 or 0-15 or 0-15:2, got 'x'"),
+        ],
+    )
+    def test_is_explained_and_changes_nothing(self, chat, line, output):
+        run(chat, "put perc 0 drums")
+        state = chat.seq.get_state()
+        assert run(chat, line) == [output]
+        assert chat.seq.get_state() == state
+
+    def test_a_late_bar_from_a_session_can_be_cleared(self, chat):
+        chat.seq.arrangement.set_clip(20000, "perc", Clip(pattern="drums"))
+        run(chat, "clear perc 20000")
+        assert chat.seq.arrangement.clips == {}
+
+    def test_does_not_lose_the_output_of_the_macro_around_it(self, chat):
+        run(chat, "macro def demo bpm 90; focus bad")
+        assert run(chat, "demo") == [
+            "  ▶ Running macro 'demo'",
+            "  > bpm 90",
+            "  BPM → 90.0",
+            "  > focus bad",
+            "  Error: bar must be a whole number of at least 0, got 'bad'",
+        ]
+
+    @pytest.mark.parametrize("line", ["@perc set volume 1", "focus 1"])
+    def test_an_unexpected_error_is_reported_instead_of_raised(self, chat, monkeypatch, line):
+        def fail(*_args):
+            raise RuntimeError("broken")
+
+        monkeypatch.setattr(chat._synth_dispatcher, "dispatch", fail)
+        monkeypatch.setattr(chat, "_handle_arranger", fail)
+        assert run(chat, line) == ["  Error: broken"]
+
 
 # ── clip ───────────────────────────────────────────────────────────────────
 
@@ -158,6 +260,15 @@ class TestClipCommand:
         run(chat, "put perc 0 drums")
         run(chat, "clip perc 0 vol 5.0")
         assert chat.seq.arrangement.clips[0]["perc"].volume == pytest.approx(2.0)
+
+    @pytest.mark.parametrize(
+        ("prop", "expected"),
+        [("vol", "a number"), ("pan", "a number"), ("start", "a whole number")],
+    )
+    def test_clip_value_that_is_not_a_number(self, chat, prop, expected):
+        run(chat, "put perc 0 drums")
+        out = run(chat, f"clip perc 0 {prop} loud")
+        assert out == [f"  Error: {prop} must be {expected}, got 'loud'"]
 
 
 # ── loop ───────────────────────────────────────────────────────────────────

@@ -3,12 +3,14 @@
 import pytest
 from pytheory import Tone
 
+from core.arguments import InvalidArgumentError
 from core.theory import (
     _tone_midi,
     available_scales,
     chord_notes,
     degree_to_midi,
     identify_notes,
+    parse_key_root,
     progression_chords,
     scale_notes,
     snap_to_scale,
@@ -94,6 +96,42 @@ class TestSnapToScale:
         # G#4 (68) should snap to G4 (67) or A4 (69) in C major
         result = snap_to_scale(68, "C", "major")
         assert result in (67, 69)
+
+    @pytest.mark.parametrize("root", ["C", "F", "F#", "Bb", "B"])
+    def test_snap_moves_to_the_nearest_scale_note(self, root):
+        pitch_classes = {note % 12 for note in scale_notes(root, "major")}
+        for note in range(128):
+            snapped = snap_to_scale(note, root, "major")
+            nearest = min(abs(n - note) for n in range(128) if n % 12 in pitch_classes)
+            assert snapped % 12 in pitch_classes
+            assert 0 <= snapped <= 127
+            assert abs(snapped - note) == nearest
+
+    def test_snap_prefers_the_lower_of_two_equally_near_notes(self):
+        assert snap_to_scale(61, "C", "major") == 60
+
+
+class TestParseKeyRoot:
+    @pytest.mark.parametrize(
+        ("text", "root"),
+        [
+            ("C", "C"),
+            ("c", "C"),
+            ("f#", "F#"),
+            ("Bb", "Bb"),
+            ("bb", "Bb"),
+            ("F♯", "F#"),
+            ("B♭", "Bb"),
+        ],
+    )
+    def test_accepts_note_names(self, text, root):
+        assert parse_key_root(text) == root
+
+    @pytest.mark.parametrize("text", ["H", "C4", "Am", "", "C##", "#", "♭"])
+    def test_rejects_other_text(self, text):
+        with pytest.raises(InvalidArgumentError) as error:
+            parse_key_root(text)
+        assert str(error.value) == f"key root must be like C, F# or Bb, got {text!r}"
 
 
 class TestAvailableScales:

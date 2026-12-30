@@ -39,6 +39,7 @@ function sequencer() {
             loop_end: null,
         },
         clipsByTrack: {},
+        hiddenArrangerTracks: [], // names, set by 'hide <track>' in arranger view
         song_mode: false,
         selectedClip: null,
         arrangerScrollLeft: 0,
@@ -104,7 +105,13 @@ function sequencer() {
                 this.patterns = msg.patterns;
                 this.bpm = msg.bpm;
                 this.playing = msg.playing;
-                if (msg.tracks) this.tracks = msg.tracks;
+                if (msg.tracks) {
+                    this.tracks = msg.tracks;
+                    // Otherwise a new track with the name of a deleted one would start hidden
+                    this.hiddenArrangerTracks = this.hiddenArrangerTracks.filter((name) =>
+                        Object.hasOwn(this.tracks, name),
+                    );
+                }
                 if (msg.octave_offset !== undefined) this.octaveOffset = msg.octave_offset;
                 if (msg.drum_map) this.drumMap = msg.drum_map;
                 if (msg.arrangement) {
@@ -181,6 +188,8 @@ function sequencer() {
                 if (msg.rack_focus) {
                     this.rackTrack = msg.rack_focus;
                 }
+                if (msg.arranger_show) this.showArrangerTrack(msg.arranger_show);
+                if (msg.arranger_hide) this.hideArrangerTrack(msg.arranger_hide);
                 if (msg.arranger_goto !== undefined && this.$refs.arrTimeline) {
                     this.$refs.arrTimeline.scrollLeft = msg.arranger_goto * this.barWidth;
                 }
@@ -221,6 +230,8 @@ function sequencer() {
             this.selectedPattern = view.selected_pattern;
             this.rackTrack = view.rack_track;
             this.rackSound = view.rack_sound;
+            this.hiddenArrangerTracks = view.hidden_tracks;
+            this.deselectHiddenClip();
         },
 
         dismissExplain() {
@@ -996,6 +1007,32 @@ function sequencer() {
                 .map(Number)
                 .reduce((a, b) => Math.max(a, b), 15);
             return maxMeasure + 5;
+        },
+
+        get visibleArrangerTracks() {
+            return Object.fromEntries(
+                Object.entries(this.tracks).filter(
+                    ([name]) => !this.hiddenArrangerTracks.includes(name),
+                ),
+            );
+        },
+
+        showArrangerTrack(trackName) {
+            this.hiddenArrangerTracks = this.hiddenArrangerTracks.filter(
+                (name) => name !== trackName,
+            );
+        },
+
+        hideArrangerTrack(trackName) {
+            this.showArrangerTrack(trackName); // so that a repeated hide adds it only once
+            this.hiddenArrangerTracks.push(trackName);
+            this.deselectHiddenClip();
+        },
+
+        deselectHiddenClip() {
+            if (this.hiddenArrangerTracks.includes(this.selectedClip?.track)) {
+                this.selectedClip = null;
+            }
         },
 
         _rebuildClipsByTrack() {

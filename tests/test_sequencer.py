@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -776,6 +777,57 @@ class TestMacros:
         assert any(n == 38 for n, v, g in pat.data.get(4, []))
 
 
+class TestNestedCommandOutput:
+    """Commands that run other commands show each line and its output once, in order."""
+
+    def test_macro(self, chat):
+        run(chat, "macro def demo bpm 90; bpm; list")
+        assert run(chat, "demo") == [
+            "  ▶ Running macro 'demo'",
+            "  > bpm 90",
+            "  BPM → 90.0",
+            "  > bpm",
+            "Usage: bpm <N>",
+            "  > list",
+            "  No patterns yet. Use: new <n>",
+        ]
+
+    def test_macro_inside_a_macro(self, chat):
+        run(chat, "macro def inner bpm 90")
+        run(chat, "macro def outer inner; bpm 80")
+        assert run(chat, "outer") == [
+            "  ▶ Running macro 'outer'",
+            "  > inner",
+            "  ▶ Running macro 'inner'",
+            "  > bpm 90",
+            "  BPM → 90.0",
+            "  > bpm 80",
+            "  BPM → 80.0",
+        ]
+
+    def test_script(self, chat, tmp_path):
+        script = tmp_path / "song.txt"
+        script.write_text("# tempo\nbpm 90\nbpm 80\n")
+        assert run(chat, f"run {script}") == [
+            "  > bpm 90",
+            "  BPM → 90.0",
+            "  > bpm 80",
+            "  BPM → 80.0",
+            f"  ✓ Ran 2 commands from {script}",
+        ]
+
+    def test_history_paste(self, chat):
+        run(chat, "bpm 90")
+        run(chat, "bpm 80")
+        run(chat, "history copy 1-2")
+        assert run(chat, "history paste") == [
+            "  > bpm 90",
+            "  BPM → 90.0",
+            "  > bpm 80",
+            "  BPM → 80.0",
+        ]
+
+
 # ── Display ──────────────────────────────────────────────────────────────
 
 
@@ -839,6 +891,32 @@ class TestMIDI:
         out = run(chat, "tap C4")
         assert any("C" in line for line in out)
         assert not any("Error" in line for line in out)
+
+    def test_tap_on_a_channel(self, chat):
+        out = run(chat, "tap 60 100 9")
+        assert out[0].endswith("v100 → channel 9")
+        [note_on] = chat.seq.port.sent_of_type("note_on")
+        assert (note_on.note, note_on.velocity, note_on.channel) == (60, 100, 9)
+
+    def test_tap_on_a_track_whose_name_is_a_number(self, chat):
+        run(chat, "mktrack 9")
+        assert run(chat, "tap 60 100 9")[0].endswith("v100 → 9")
+
+    @pytest.mark.parametrize(
+        ("target", "error"),
+        [
+            ("nope", "  Track 'nope' not found"),
+            ("16", "  Error: channel must be a whole number from 0 to 15, got '16'"),
+        ],
+    )
+    def test_tap_on_an_unknown_target_plays_nothing(self, chat, target, error):
+        assert run(chat, f"tap 60 100 {target}") == [error]
+        assert chat.seq.port.sent == []
+
+    def test_tap_without_a_target_uses_channel_0(self, chat):
+        run(chat, "tap 60")
+        [note_on] = chat.seq.port.sent_of_type("note_on")
+        assert note_on.channel == 0
 
     def test_cc_send(self, chat):
         out = run(chat, "cc 0 74 64")
@@ -1044,6 +1122,19 @@ class TestKeyCommand:
         assert chat.seq.key_root == "E"
         assert chat.seq.key_scale == "minor"
 
+    @pytest.mark.parametrize("root", ["H", "C4"])
+    def test_invalid_root_keeps_the_current_key(self, chat, root):
+        run(chat, "key D dorian")
+        out = run(chat, f"key {root} major")
+        assert out == [f"  Error: key root must be like C, F# or Bb, got '{root}'"]
+        assert (chat.seq.key_root, chat.seq.key_scale) == ("D", "dorian")
+
+    def test_lower_case_root_works_with_degree(self, chat):
+        run(chat, "new bass 4 0")
+        assert run(chat, "key bb major") == ["  ✓ Key set to Bb major"]
+        run(chat, "degree bass 0 1")
+        assert chat.seq.patterns["bass"].data[0] == [(58, 100, 1)]
+
 
 class TestDegreeCommand:
     def test_degree_places_notes(self, chat):
@@ -1102,6 +1193,45 @@ class TestSnapCommand:
         notes_at_0 = [n for n, _v, _g in pat.data.get(0, [])]
         assert notes_at_0[0] == 49  # C#3 unchanged
 
+    @pytest.fixture()
+    def snapping_chat(self, chat):
+        """Hold 60 and 61 on step 0; F major has 60 but not 61."""
+        run(chat, "new bass 4 0")
+        run(chat, "put bass 0 60,61")
+        run(chat, "key F major")
+        run(chat, "snap on")
+        return chat
+
+    def test_put_keeps_a_note_that_is_in_the_scale(self, snapping_chat):
+        run(snapping_chat, "put bass 1 60")
+        assert snapping_chat.seq.patterns["bass"].data[1] == [(60, 100, 1)]
+
+    @pytest.mark.parametrize(
+        ("line", "hits"),
+        [
+            ("remove bass 0 61", [(60, 100, 1)]),
+            ("clear bass 0 61", [(60, 100, 1)]),
+            ("vel bass 0 61 50", [(60, 100, 1), (61, 50, 1)]),
+            ("transpose bass 61 +1", [(60, 100, 1), (62, 100, 1)]),
+            ("replace bass 61 64", [(60, 100, 1), (64, 100, 1)]),
+        ],
+    )
+    def test_commands_change_the_note_they_name(self, snapping_chat, line, hits):
+        run(snapping_chat, line)
+        assert snapping_chat.seq.patterns["bass"].data[0] == hits
+
+    def test_mute_solo_and_swing_use_the_note_they_name(self, snapping_chat):
+        pattern = snapping_chat.seq.patterns["bass"]
+        run(snapping_chat, "mute bass 61")
+        assert pattern.muted_notes == {61}
+        run(snapping_chat, "solo bass 61")
+        assert pattern.muted_notes == {60}
+        run(snapping_chat, "swing bass 50 61")
+        assert pattern.swing_notes == {61: 50}
+
+    def test_put_rejects_an_invalid_note_instead_of_snapping_it(self, snapping_chat):
+        assert run(snapping_chat, "put bass 1 128") == ["  Error: note 128 is outside 0-127"]
+
 
 class TestIdentifyCommand:
     def test_identify_chord(self, chat):
@@ -1138,6 +1268,34 @@ class TestProgressionCommand:
         notes_first = {n for n, _v, _g in pat.data.get(0, [])}
         notes_second = {n for n, _v, _g in pat.data.get(8, [])}
         assert notes_first != notes_second
+
+    def test_progression_that_does_not_fit_changes_nothing(self, chat):
+        run(chat, "new bass 2 0")
+        run(chat, "put bass 0 60")
+        out = run(chat, "progression bass I-IV-V-I Cmaj")
+        assert out == ["  Error: 4 chords do not fit in the 2 steps of 'bass'"]
+        assert chat.seq.patterns["bass"].data == {0: [(60, 100, 1)]}
+
+    @pytest.mark.parametrize("key", ["C4maj", "Hmaj"])
+    def test_progression_with_an_invalid_key_changes_nothing(self, chat, key):
+        run(chat, "new bass 4 0")
+        run(chat, "put bass 0 60")
+        out = run(chat, f"progression bass I-V {key}")
+        assert out == [f"  Error: key root must be like C, F# or Bb, got '{key[:-3]}'"]
+        assert chat.seq.patterns["bass"].data == {0: [(60, 100, 1)]}
+
+    def test_progression_with_notes_outside_the_midi_range_changes_nothing(self, chat):
+        # pytheory reads "C" as the Roman numeral for 100
+        run(chat, "new bass 4 0")
+        run(chat, "put bass 0 60")
+        out = run(chat, "progression bass C Cmaj")
+        assert len(out) == 1 and "is outside 0-127" in out[0]
+        assert chat.seq.patterns["bass"].data == {0: [(60, 100, 1)]}
+
+    def test_progression_with_one_step_per_chord(self, chat):
+        run(chat, "new bass 4 0")
+        run(chat, "progression bass I-IV-V-I Cmaj")
+        assert [chat.seq.patterns["bass"].data[s][0][0] for s in range(4)] == [48, 53, 55, 48]
 
     def test_progression_no_args(self, chat):
         out = run(chat, "progression")
@@ -1220,3 +1378,152 @@ class TestMissingArguments:
         assert run(chat, "undo") == ["  Nothing to undo"]
         run(chat, "redo")
         assert chat.seq.bpm == 140
+
+
+# ── Invalid values ───────────────────────────────────────────────────────
+
+
+class TestInvalidValues:
+    @pytest.fixture()
+    def beat_chat(self, chat):
+        run(chat, "new beat 16 9")
+        run(chat, "put beat 0 kick")
+        run(chat, "key C major")
+        return chat
+
+    @pytest.mark.parametrize(
+        ("line", "error"),
+        [
+            ("bpm 0", "tempo must be a number from 1 to 999, got '0'"),
+            ("bpm -5", "tempo must be a number from 1 to 999, got '-5'"),
+            ("bpm nan", "tempo must be a number from 1 to 999, got 'nan'"),
+            ("bpm inf", "tempo must be a number from 1 to 999, got 'inf'"),
+            ("bpm x", "tempo must be a number from 1 to 999, got 'x'"),
+            ("new p 0", "steps must be a whole number from 1 to 4096, got '0'"),
+            ("new p x", "steps must be a whole number from 1 to 4096, got 'x'"),
+            ("new p 16 16", "channel must be a whole number from 0 to 15, got '16'"),
+            ("put beat 0 kick 128", "velocity must be a whole number from 0 to 127, got '128'"),
+            ("put beat 0 kick 100 x", "gate must be a whole number from 0 to 4096, got 'x'"),
+            ("vel beat 0 kick 200", "velocity must be a whole number from 0 to 127, got '200'"),
+            ("volume beat x", "volume change must be a whole number, got 'x'"),
+            ("volume beat nan%", "volume change must be a number from -100 to 12700, got 'nan'"),
+            (
+                "volume beat 1.7e308%",
+                "volume change must be a number from -100 to 12700, got '1.7e308'",
+            ),
+            ("volume beat -101%", "volume change must be a number from -100 to 12700, got '-101'"),
+            ("transpose beat x", "semitones must be a whole number, got 'x'"),
+            ("euclid beat x", "hits must be a whole number of at least 0, got 'x'"),
+            ("euclid beat -1", "hits must be a whole number of at least 0, got '-1'"),
+            ("euclid beat 4 kick 128", "velocity must be a whole number from 0 to 127, got '128'"),
+            ("degree beat 0 x", "degree must be a whole number of at least 1, got 'x'"),
+            ("auto beat cc128 0:1", "controller must be a whole number from 0 to 127, got '128'"),
+            ("auto beat cc1 0:128", "CC value must be a whole number from 0 to 127, got '128'"),
+            ("cc x 1 1", "channel must be a whole number from 0 to 15, got 'x'"),
+            ("cc 0 128 1", "controller must be a whole number from 0 to 127, got '128'"),
+            ("cc 0 1 128", "CC value must be a whole number from 0 to 127, got '128'"),
+            ("pc 16 1", "channel must be a whole number from 0 to 15, got '16'"),
+            ("pc 0 x", "program must be a whole number from 0 to 127, got 'x'"),
+            ("put beat x kick", "steps must be like 0,4,8 or 0-15 or 0-15:2, got 'x'"),
+            ("put beat 0,x kick", "steps must be like 0,4,8 or 0-15 or 0-15:2, got 'x'"),
+            ("put beat 0-15:x kick", "steps must be like 0,4,8 or 0-15 or 0-15:2, got '0-15:x'"),
+            ("put beat 0-15:0 kick", "steps must be like 0,4,8 or 0-15 or 0-15:2, got '0-15:0'"),
+            ("put beat 8-4 kick", "steps must be like 0,4,8 or 0-15 or 0-15:2, got '8-4'"),
+            ("clear beat ,", "no steps in ','"),
+            ("tap 60 x", "velocity must be a whole number from 0 to 127, got 'x'"),
+        ],
+    )
+    def test_is_explained_and_changes_nothing(self, beat_chat, line, error):
+        state = beat_chat.seq.get_state()
+        assert run(beat_chat, line) == [f"  Error: {error}"]
+        assert beat_chat.seq.get_state() == state
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "mute beat ,",
+            "solo beat ,",
+            "put beat 0 ,",
+            "vel beat 0 , 90",
+            "remove beat 0 ,",
+            "clear beat 0 ,",
+            "replace beat , kick",
+            "replace beat kick ,",
+            "transpose beat , 2",
+            "swing beat 10 ,",
+            "arp beat , up",
+            "euclid beat 4 ,",
+            "tap ,",
+        ],
+    )
+    def test_empty_note_list_is_explained_and_changes_nothing(self, beat_chat, line):
+        state = beat_chat.seq.get_state()
+        assert run(beat_chat, line) == ["  Error: no notes in ','"]
+        assert beat_chat.seq.get_state() == state
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "put beat 0-15 128",
+            "put beat 0-15 kick,128",
+            "arp beat 128 up",
+            "euclid beat 16 128",
+            "replace beat kick 128",
+            "tap 128",
+        ],
+    )
+    def test_note_outside_the_midi_range_is_explained_and_changes_nothing(self, beat_chat, line):
+        state = beat_chat.seq.get_state()
+        assert run(beat_chat, line) == ["  Error: note 128 is outside 0-127"]
+        assert beat_chat.seq.get_state() == state
+
+    def test_named_note_outside_the_midi_range(self, beat_chat):
+        beat_chat.seq.octave_offset = 0
+        assert run(beat_chat, "put beat 0 G#10") == ["  Error: note 128 is outside 0-127"]
+        assert run(beat_chat, "put beat 0 C-2") == ["  Error: note -24 is outside 0-127"]
+
+    def test_invalid_note_from_a_session_can_be_removed(self, beat_chat):
+        beat_chat.seq.patterns["beat"].set_step(0, 200)
+        run(beat_chat, "remove beat 0 200")
+        assert beat_chat.seq.patterns["beat"].data[0] == [(36, 100, 1)]
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "bpm 0",
+            "new p 0",
+            "auto beat cc1 0:300",
+            "euclid beat 16 128",
+            "euclid beat 16 kick 128",
+        ],
+    )
+    def test_does_not_end_playback(self, beat_chat, line):
+        run(beat_chat, "bpm 999")
+        run(beat_chat, "play")
+        run(beat_chat, line)
+        steps_played = Event()
+        target_step = beat_chat.seq.current_step + 3
+
+        def note_playhead(event):
+            if event["type"] == "playhead" and event["step"] >= target_step:
+                steps_played.set()
+
+        beat_chat.seq.add_listener(note_playhead)
+        try:
+            assert steps_played.wait(timeout=2)
+        finally:
+            run(beat_chat, "stop")
+
+    def test_every_step_of_a_long_pattern_from_a_session_can_be_edited(self, chat):
+        chat.seq.patterns["long"] = Pattern("long", 8192)
+        run(chat, "put long 5000 60")
+        assert chat.seq.patterns["long"].data[5000] == [(60, 100, 1)]
+
+    def test_invalid_controller_from_a_session_can_be_cleared(self, beat_chat):
+        beat_chat.seq.patterns["beat"].cc_auto = {128: {0: 1}, 74: {0: 1}}
+        run(beat_chat, "auto beat cc128 clear")
+        assert beat_chat.seq.patterns["beat"].cc_auto == {74: {0: 1}}
+
+    @pytest.mark.parametrize("line", ["bpm 1", "bpm 999", "new p 1", "new p 4096 15"])
+    def test_limits_themselves_are_accepted(self, chat, line):
+        assert not any("Error" in text for text in run(chat, line))

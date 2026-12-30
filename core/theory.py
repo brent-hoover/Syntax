@@ -1,6 +1,12 @@
 """Music theory bridge — wraps pytheory, returns MIDI integers."""
 
+import re
+
 from pytheory import Chord, Key, Tone, TonedScale
+
+from core.arguments import InvalidArgumentError
+
+_KEY_ROOT = re.compile(r"[A-Ga-g][#b♯♭]?")
 
 
 def chord_notes(symbol: str, octave: int = 3) -> list[int]:
@@ -51,15 +57,20 @@ def degree_to_midi(degrees: list[int], root: str, scale_name: str, octave: int =
 
 
 def snap_to_scale(note: int, root: str, scale_name: str) -> int:
-    """Quantize a MIDI note to the nearest pitch in the given scale."""
-    octave = note // 12
-    scale_pitches: set[int] = set()
-    for oct in range(max(0, octave - 1), min(10, octave + 2)):
-        for midi in scale_notes(root, scale_name, oct):
-            scale_pitches.add(midi)
-    if not scale_pitches:
-        return note
-    return min(scale_pitches, key=lambda p: abs(p - note))
+    """Return the scale note nearest to `note`, or the lower one of two equally near notes."""
+    pitch_classes = {scale_note % 12 for scale_note in scale_notes(root, scale_name)}
+    candidates = [midi for midi in range(128) if midi % 12 in pitch_classes]
+    return min(candidates, key=lambda candidate: abs(candidate - note))
+
+
+def parse_key_root(text: str) -> str:
+    """Return the root spelled as pytheory needs it, such as "Bb" for "bb".
+
+    An octave is not allowed, because `scale_notes` adds its own.
+    """
+    if not _KEY_ROOT.fullmatch(text):
+        raise InvalidArgumentError(f"key root must be like C, F# or Bb, got {text!r}")
+    return text[0].upper() + text[1:].replace("♯", "#").replace("♭", "b")
 
 
 def available_scales() -> list[str]:
@@ -83,7 +94,7 @@ def progression_chords(numerals: str, key_str: str, octave: int = 3) -> list[lis
         root, mode = key_str[:-3], "major"
     else:
         root, mode = key_str, "major"
-    key = Key(root, mode)
+    key = Key(parse_key_root(root), mode)
     numeral_list = [n.strip() for n in numerals.split("-")]
     chords = key.progression(*numeral_list)
     result = []

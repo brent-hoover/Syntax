@@ -6,13 +6,21 @@ import logging
 import random
 import re
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 import mido
 
 from audio.registry import VOICE_REGISTRY, get_voice
 from audio.synths.drum import DEFAULT_808_KIT, find_kit_sound
+from core.arguments import (
+    InvalidArgumentError,
+    parse_decimal,
+    parse_number_ranges,
+    parse_whole_number,
+)
 from core.arrangement import Clip
 from core.constants import (
     _GM_DRUM_DEFAULTS,
@@ -37,6 +45,7 @@ from core.theory import (
     chord_notes,
     degree_to_midi,
     identify_notes,
+    parse_key_root,
     progression_chords,
     scale_notes,
     snap_to_scale,
@@ -46,6 +55,16 @@ from core.tracks import VALID_OUTPUTS, Track
 logger = logging.getLogger(__name__)
 
 MAX_MIDI_NOTE = 127
+MAX_MIDI_DATA = 127  # velocities, controllers, CC values and programs are 7-bit
+MAX_MIDI_CHANNEL = 15
+MAX_VOLUME_PERCENT = 12700  # takes the quietest hit (velocity 1) to the loudest
+# Zero stops the clock and very large tempos make it spin without sleeping.
+MIN_TEMPO = 1
+MAX_TEMPO = 999
+# 256 bars of 4/4: far above real use, low enough that filling a pattern stays quick.
+MAX_PATTERN_STEPS = 4096
+MAX_BAR = 9999
+TAP_SECONDS = 0.3
 
 
 @dataclass
@@ -156,7 +175,7 @@ _COMMAND_DETAILS: dict[str, str] = {
     "save": "Save session.\nUsage: save [filename]",
     "load": "Load session.\nUsage: load <filename>",
     "history": "Command history.\nUsage: history <view|delete|copy|paste> [args]",
-    "tap": "Play a single note.\nUsage: tap <note> [velocity] [channel]",
+    "tap": "Play a single note.\nUsage: tap <note> [velocity] [track|channel]",
     "octave": "Set note naming convention.\nUsage: octave <element|yamaha|ableton>",
     "drummap": "Edit drum name mappings.\nUsage: drummap <name> <note> | reset",
     "new": "Create pattern.\nUsage: new <name> [steps] [channel]",
@@ -211,6 +230,7 @@ class CommandInterface:
         self._rack_track: str | None = None
         self._rack_sound: str | None = None  # drill-down into a kit sound
         self._selected_pattern: str | None = None
+        self._hidden_tracks: set[str] = set()  # in the arranger view
         # Reentrant lock: guards shared mutable state (history, undo/redo stacks,
         # patterns, tracks) against concurrent calls from the WebSocket thread pool
         # and the AI endpoint. RLock allows the same thread to reacquire it
@@ -225,7 +245,7 @@ class CommandInterface:
     def _notify_state(self) -> None:
         self.seq._notify(self.seq.get_state())
 
-    def view_state(self) -> dict[str, str | None]:
+    def view_state(self) -> dict[str, str | None | list[str]]:
         """Return what the UI is showing, for a client that missed the one-time events.
 
         Kept out of `Sequencer.get_state()`, which is also the undo snapshot.
@@ -236,6 +256,7 @@ class CommandInterface:
             "rack_track": self._rack_track,
             "rack_sound": self._rack_sound,
             "synth_focus": self._synth_context[0] if self._synth_context else None,
+            "hidden_tracks": sorted(self._hidden_tracks),
         }
 
     def replace_missing_selection(self) -> None:
@@ -249,6 +270,10 @@ class CommandInterface:
         self._selected_pattern = None
         if self.seq.patterns:
             self._select_pattern(next(iter(self.seq.patterns)))
+
+    def forget_deleted_tracks(self) -> None:
+        """Otherwise a new track with the name of a deleted hidden one would start hidden."""
+        self._hidden_tracks &= self.seq.tracks.keys()
 
     def _select_pattern(self, name: str) -> None:
         self._selected_pattern = name
@@ -330,9 +355,15 @@ class CommandInterface:
             cmd_line = cmd_template
             for key, val in kwargs.items():
                 cmd_line = cmd_line.replace(f"${{{key}}}", val)
-            self._emit(f"  > {cmd_line}")
-            _, out = self.handle(cmd_line)
-            self._output.extend(out)
+            self._run_nested(cmd_line)
+
+    def _run_nested(self, line: str) -> None:
+        """Run `line` as part of the current command, adding its output to this command's."""
+        self._emit(f"  > {line}")
+        outer_output = self._output  # handle() starts a new list
+        _, nested_output = self.handle(line)
+        outer_output.extend(nested_output)
+        self._output = outer_output
 
     def _require_args(self, args: str, required_count: int) -> None:
         """Abort the command when arguments are missing; the dispatcher then shows its usage."""
@@ -344,24 +375,56 @@ class CommandInterface:
         return midi_to_note_name(midi_num, self.seq.octave_offset)
 
     def _parse_notes(self, text: str) -> list[int]:
-        notes = parse_note_list(text, self.seq.octave_offset)
+        """Return the notes to place or play, snapped to the key if snap is on.
+
+        There is at least one, and all of them are valid in MIDI.
+        """
+        notes = self._read_notes(text)
+        self._require_midi_notes(notes)
         if self.seq.snap_enabled and self.seq.key_root and self.seq.key_scale:
-            notes = [snap_to_scale(n, self.seq.key_root, self.seq.key_scale) for n in notes]
+            return [snap_to_scale(n, self.seq.key_root, self.seq.key_scale) for n in notes]
         return notes
 
+    @staticmethod
+    def _require_midi_notes(notes: list[int]) -> None:
+        for note in notes:
+            if not 0 <= note <= MAX_MIDI_NOTE:
+                raise InvalidArgumentError(f"note {note} is outside 0-{MAX_MIDI_NOTE}")
+
+    def _parse_note_selector(self, text: str) -> int:
+        """Return the note whose existing hits a command changes.
+
+        It is not snapped, because the hits can be older than the key. Numbers above
+        127 are allowed, so that an invalid note from a session file can be removed.
+        """
+        return self._read_notes(text)[0]
+
+    def _read_notes(self, text: str) -> list[int]:
+        notes = parse_note_list(text, self.seq.octave_offset)
+        if not notes:
+            raise InvalidArgumentError(f"no notes in {text!r}")
+        return notes
+
+    @staticmethod
+    def _parse_velocity(text: str) -> int:
+        return parse_whole_number(text, "velocity", 0, MAX_MIDI_DATA)
+
+    @staticmethod
+    def _parse_channel(text: str) -> int:
+        return parse_whole_number(text, "channel", 0, MAX_MIDI_CHANNEL)
+
+    @staticmethod
+    def _parse_controller(text: str) -> int:
+        return parse_whole_number(text, "controller", 0, MAX_MIDI_DATA)
+
+    @staticmethod
+    def _parse_cc_value(text: str) -> int:
+        return parse_whole_number(text, "CC value", 0, MAX_MIDI_DATA)
+
     def parse_steps(self, text: str, max_steps: int) -> list[int]:
-        steps = []
-        for part in text.split(","):
-            part = part.strip()
-            if "-" in part:
-                m = re.match(r"(\d+)-(\d+)(?::(\d+))?", part)
-                if m:
-                    start, end = int(m.group(1)), int(m.group(2))
-                    stride = int(m.group(3)) if m.group(3) else 1
-                    steps.extend(range(start, end + 1, stride))
-            elif part.isdigit():
-                steps.append(int(part))
-        return [s % max_steps for s in steps]
+        # A pattern from an older session file can be longer than `new` allows
+        last_step = max(MAX_PATTERN_STEPS, max_steps) - 1
+        return [step % max_steps for step in parse_number_ranges(text, "steps", last_step)]
 
     def euclidean_rhythm(self, hits: int, steps: int) -> list[int]:
         if hits >= steps:
@@ -397,7 +460,7 @@ class CommandInterface:
     @command("bpm", "transport", "set tempo", usage="bpm <N>", hint_args=["<tempo>"])
     def cmd_bpm(self, args: str) -> None:
         self._require_args(args, 1)
-        self.seq.bpm = float(args)
+        self.seq.bpm = parse_decimal(args, "tempo", MIN_TEMPO, MAX_TEMPO)
         self._emit(f"  BPM → {self.seq.bpm}")
 
     # ── Patterns ──────────────────────────────────────────────────────────
@@ -413,8 +476,10 @@ class CommandInterface:
         self._require_args(args, 1)
         parts = args.split()
         name = parts[0]
-        steps = int(parts[1]) if len(parts) > 1 else 16
-        ch = int(parts[2]) if len(parts) > 2 else 0
+        steps = (
+            parse_whole_number(parts[1], "steps", 1, MAX_PATTERN_STEPS) if len(parts) > 1 else 16
+        )
+        ch = self._parse_channel(parts[2]) if len(parts) > 2 else 0
         self.seq.patterns[name] = Pattern(name, steps, ch)
         self._emit(f"  ✓ Created pattern '{name}' ({steps} steps, channel {ch})")
         self._select_pattern(name)
@@ -450,8 +515,10 @@ class CommandInterface:
         parts = args.split(None, 1)
         target = parts[0]
 
-        # Track-level mute
-        if target in self.seq.tracks and target not in self.seq.patterns:
+        # Track-level mute. The arranger lists tracks, so there a track comes before
+        # a pattern of the same name.
+        is_track_first = self._mode == "arranger" and len(parts) == 1
+        if target in self.seq.tracks and (is_track_first or target not in self.seq.patterns):
             track = self.seq.tracks[target]
             track.muted = not track.muted
             self._emit(f"  ✓ Track '{target}' {'muted' if track.muted else 'unmuted'}")
@@ -465,7 +532,7 @@ class CommandInterface:
             pat.muted = not pat.muted
             self._emit(f"  ✓ '{target}' {'muted' if pat.muted else 'unmuted'}")
         else:
-            note = self._parse_notes(parts[1])[0]
+            note = self._parse_note_selector(parts[1])
             if note in pat.muted_notes:
                 pat.muted_notes.discard(note)
                 self._emit(f"  ✓ Unmuted {self._note_name(note)} in '{target}'")
@@ -545,7 +612,7 @@ class CommandInterface:
                     p.muted = n != target
                 self._emit(f"  ✓ Solo '{target}'")
         else:
-            note = self._parse_notes(parts[1])[0]
+            note = self._parse_note_selector(parts[1])
             all_notes = {n for step in pat.data.values() for n, _v, _g in step}
             if pat.muted_notes == all_notes - {note}:
                 pat.muted_notes.clear()
@@ -569,8 +636,8 @@ class CommandInterface:
             self._emit("Usage: put <pattern> <steps> <notes> [velocity] [gate]")
             return
         pat_name, step_str, note_str = parts[0], parts[1], parts[2]
-        vel = int(parts[3]) if len(parts) > 3 else 100
-        gate = int(parts[4]) if len(parts) > 4 else 1
+        vel = self._parse_velocity(parts[3]) if len(parts) > 3 else 100
+        gate = parse_whole_number(parts[4], "gate", 0, MAX_PATTERN_STEPS) if len(parts) > 4 else 1
         if pat_name not in self.seq.patterns:
             self._emit(f"  Pattern '{pat_name}' not found. Create it with: new {pat_name}")
             return
@@ -600,8 +667,8 @@ class CommandInterface:
             return
         pat = self.seq.patterns[pat_name]
         steps = self.parse_steps(step_str, pat.steps)
-        note = self._parse_notes(note_str)[0]
-        new_vel = int(vel_str)
+        note = self._parse_note_selector(note_str)
+        new_vel = self._parse_velocity(vel_str)
         count = 0
         for s in steps:
             pat.data[s] = [(n, new_vel if n == note else v, g) for n, v, g in pat.data.get(s, [])]
@@ -630,11 +697,13 @@ class CommandInterface:
             return
         pat = self.seq.patterns[pat_name]
         if val_str.endswith("%"):
-            factor = 1.0 + float(val_str[:-1]) / 100.0
+            factor = 1.0 + (
+                parse_decimal(val_str[:-1], "volume change", -100, MAX_VOLUME_PERCENT) / 100.0
+            )
             delta = 0
         else:
             factor = 1.0
-            delta = int(val_str)
+            delta = parse_whole_number(val_str, "volume change")
         count = 0
         for step in pat.data:
             pat.data[step] = [
@@ -661,7 +730,7 @@ class CommandInterface:
             return
         pat = self.seq.patterns[pat_name]
         steps = self.parse_steps(step_str, pat.steps)
-        note = self._parse_notes(note_str)[0]
+        note = self._parse_note_selector(note_str)
         count = sum(len([e for e in pat.data.get(s, []) if e[0] == note]) for s in steps)
         for s in steps:
             pat.data[s] = [(n, v, g) for n, v, g in pat.data.get(s, []) if n != note]
@@ -686,7 +755,7 @@ class CommandInterface:
         pat = self.seq.patterns[pat_name]
         if len(parts) >= 3:
             steps = self.parse_steps(parts[1], pat.steps)
-            note = self._parse_notes(parts[2])[0]
+            note = self._parse_note_selector(parts[2])
             count = 0
             for s in steps:
                 before = len(pat.data.get(s, []))
@@ -718,7 +787,7 @@ class CommandInterface:
         if pat_name not in self.seq.patterns:
             self._emit(f"  Pattern '{pat_name}' not found")
             return
-        old_note = self._parse_notes(parts[1])[0]
+        old_note = self._parse_note_selector(parts[1])
         new_note = self._parse_notes(parts[2])[0]
         pat = self.seq.patterns[pat_name]
         count = 0
@@ -752,8 +821,8 @@ class CommandInterface:
             self._emit(f"  Pattern '{pat_name}' not found")
             return
         pat = self.seq.patterns[pat_name]
-        filter_note = self._parse_notes(parts[1])[0] if len(parts) == 3 else None
-        semitones = int(parts[2] if len(parts) == 3 else parts[1])
+        filter_note = self._parse_note_selector(parts[1]) if len(parts) == 3 else None
+        semitones = parse_whole_number(parts[2] if len(parts) == 3 else parts[1], "semitones")
         count = 0
         for step in pat.data:
             new_entries = []
@@ -809,9 +878,9 @@ class CommandInterface:
         if len(parts) < 2:
             self._emit("Usage: euclid <pattern> <hits> [notes|scale] [velocity]")
             return
-        pat_name, hits = parts[0], int(parts[1])
+        pat_name, hits = parts[0], parse_whole_number(parts[1], "hits", minimum=0)
         note_str = parts[2] if len(parts) > 2 else "C3"
-        vel = int(parts[3]) if len(parts) > 3 else 100
+        vel = self._parse_velocity(parts[3]) if len(parts) > 3 else 100
         if pat_name not in self.seq.patterns:
             self._emit(f"  Pattern '{pat_name}' not found.")
             return
@@ -926,7 +995,7 @@ class CommandInterface:
         if len(parts) < 2:
             self._emit("Usage: key <root> <scale> | key off")
             return
-        root, scale_name = parts[0], parts[1].lower()
+        root, scale_name = parse_key_root(parts[0]), parts[1].lower()
 
         if scale_name not in available_scales():
             self._emit(f"  Unknown scale '{scale_name}'. Try: major, minor, dorian, ...")
@@ -956,7 +1025,7 @@ class CommandInterface:
             return
         pat = self.seq.patterns[pat_name]
         step_list = self.parse_steps(step_str, pat.steps)
-        degrees = [int(d) for d in degree_str.split(",")]
+        degrees = [parse_whole_number(d, "degree", minimum=1) for d in degree_str.split(",")]
         notes = degree_to_midi(degrees, self.seq.key_root, self.seq.key_scale)
         for i, s in enumerate(step_list):
             n = notes[i % len(notes)]
@@ -1038,6 +1107,12 @@ class CommandInterface:
         if not chords:
             self._emit("  Could not parse progression.")
             return
+        if len(chords) > pat.steps:
+            raise InvalidArgumentError(
+                f"{len(chords)} chords do not fit in the {pat.steps} steps of '{pat_name}'"
+            )
+        for chord_midi in chords:
+            self._require_midi_notes(chord_midi)
         steps_per_chord = pat.steps // len(chords)
         remainder = pat.steps % len(chords)
         pat.clear()
@@ -1076,7 +1151,7 @@ class CommandInterface:
             self._emit("  Swing amount must be 0-100, not a step range")
             return
         if len(parts) >= 3:
-            note = self._parse_notes(parts[2])[0]
+            note = self._parse_note_selector(parts[2])
             if val == 0:
                 pat.swing_notes.pop(note, None)
                 self._emit(f"  ✓ {self._note_name(note)} in '{pat_name}' → no swing")
@@ -1128,6 +1203,8 @@ class CommandInterface:
             pat.cc_interp.pop(cc_num, None)
             self._emit(f"  ✓ Cleared CC{cc_num} on '{pat_name}'")
             return
+        # After "clear", so an invalid controller from a session file can still be removed
+        self._parse_controller(cc_match.group(1))
         if parts[2] == "interp":
             if len(parts) < 4 or parts[3] not in ("linear", "step", "exp"):
                 self._emit("  Usage: auto <pat> cc<N> interp <linear|step|exp>")
@@ -1141,7 +1218,7 @@ class CommandInterface:
             if not m:
                 self._emit(f"  Invalid keyframe '{token}', expected step:value")
                 return
-            keyframes[int(m.group(1)) % pat.steps] = int(m.group(2))
+            keyframes[int(m.group(1)) % pat.steps] = self._parse_cc_value(m.group(2))
         pat.cc_auto.setdefault(cc_num, {}).update(keyframes)
         pat.cc_interp.setdefault(cc_num, "linear")
         kf_str = " ".join(f"{s}:{v}" for s, v in sorted(pat.cc_auto[cc_num].items()))
@@ -1159,7 +1236,9 @@ class CommandInterface:
     def cmd_cc(self, args: str) -> None:
         self._require_args(args, 3)
         parts = args.split()
-        ch, cc, val = int(parts[0]), int(parts[1]), int(parts[2])
+        ch = self._parse_channel(parts[0])
+        cc = self._parse_controller(parts[1])
+        val = self._parse_cc_value(parts[2])
         self.seq._send(mido.Message("control_change", channel=ch, control=cc, value=val))
         self._emit(f"  ✓ CC {cc}={val} on ch {ch}")
 
@@ -1173,7 +1252,8 @@ class CommandInterface:
     def cmd_pc(self, args: str) -> None:
         self._require_args(args, 2)
         parts = args.split()
-        ch, prog = int(parts[0]), int(parts[1])
+        ch = self._parse_channel(parts[0])
+        prog = parse_whole_number(parts[1], "program", 0, MAX_MIDI_DATA)
         self.seq._send(mido.Message("program_change", channel=ch, program=prog))
         self._emit(f"  ✓ Program {prog} on ch {ch}")
 
@@ -1193,50 +1273,32 @@ class CommandInterface:
         "tap",
         "midi",
         "play a single note",
-        usage="tap <note> [vel] [track]",
-        hint_args=["<note>", "[vel=100]", "[track]"],
+        usage="tap <note> [vel] [track|ch]",
+        hint_args=["<note>", "[vel=100]", "[track|ch]"],
     )
     def cmd_tap(self, args: str) -> None:
         parts = args.split()
         if not parts:
-            self._emit("Usage: tap <note> [velocity] [track]")
+            self._emit("Usage: tap <note> [velocity] [track|channel]")
             return
         note = self._parse_notes(parts[0])[0]
-        vel = int(parts[1]) if len(parts) > 1 else 100
+        vel = self._parse_velocity(parts[1]) if len(parts) > 1 else 100
 
-        # Resolve target track: explicit arg > synth mode > rack focus > auto-detect
-        track = None
-        if len(parts) > 2:
-            track = self.seq.tracks.get(parts[2])
-        elif self._synth_context:
-            track = self.seq.tracks.get(self._synth_context[0])
-        elif self._rack_track:
-            track = self.seq.tracks.get(self._rack_track)
+        target = parts[2] if len(parts) > 2 else None
+        track = self._default_tap_track(note) if target is None else self.seq.tracks.get(target)
+        if track:
+            ch, target_label = track.patch.get("channel", 0), f" → {track.name}"
+        elif target is None:
+            ch, target_label = 0, ""
+        elif target.isdigit():
+            ch = self._parse_channel(target)
+            target_label = f" → channel {ch}"
         else:
-            # Auto-detect: find an audio track that can play this note
-            for t in self.seq.tracks.values():
-                if not t.sends_audio or not t.instrument:
-                    continue
-                if t.instrument == "drum" and isinstance(t.patch, dict):
-                    if find_kit_sound(note, t.patch) is not None:
-                        track = t
-                        break
-                elif t.sends_audio:
-                    track = t
+            self._emit(f"  Track '{target}' not found")
+            return
 
-        ch = track.patch.get("channel", 0) if track else 0
-        if track is None or track.sends_midi:
-            self.seq._send(mido.Message("note_on", note=note, channel=ch, velocity=vel))
-            threading.Timer(
-                0.3,
-                self.seq._send,
-                args=(mido.Message("note_off", note=note, channel=ch, velocity=0),),
-            ).start()
-
-        if track and track.sends_audio and self.seq.audio and track.instrument:
-            self.seq.audio.note_on(note, vel, track.name, patch=dict(track.patch))
-
-        self._emit(f"  ✓ {self._note_name(note)} v{vel}{' → ' + track.name if track else ''}")
+        self._play_briefly(note, vel, ch, track)
+        self._emit(f"  ✓ {self._note_name(note)} v{vel}{target_label}")
         self.seq._notify(
             {
                 "type": "midi_out",
@@ -1247,6 +1309,38 @@ class CommandInterface:
                 ],
             }
         )
+
+    def _default_tap_track(self, note: int) -> Track | None:
+        """Return the track being edited, else an audio track that can play `note`."""
+        synth_track = self._synth_context[0] if self._synth_context else None
+        for focused_name in (synth_track, self._rack_track):
+            # The focus can name a track that a session load has removed
+            if focused_name in self.seq.tracks:
+                return self.seq.tracks[focused_name]
+        track = None
+        for t in self.seq.tracks.values():
+            if not t.sends_audio or not t.instrument:
+                continue
+            if t.instrument != "drum":
+                track = t
+            elif find_kit_sound(note, t.patch) is not None:
+                return t
+        return track
+
+    def _play_briefly(self, note: int, velocity: int, channel: int, track: Track | None) -> None:
+        """Start a note and release it after TAP_SECONDS; without a track it is MIDI only."""
+        releases: list[Callable[[], None]] = []
+        if track is None or track.sends_midi:
+            self.seq._send(mido.Message("note_on", note=note, channel=channel, velocity=velocity))
+            note_off = mido.Message("note_off", note=note, channel=channel, velocity=0)
+            releases.append(partial(self.seq._send, note_off))
+        # A silent tap starts no voice, so its note-off would end a note of the pattern
+        plays_audio = track and track.sends_audio and track.instrument and velocity > 0
+        if track and plays_audio and self.seq.audio:
+            self.seq.audio.note_on(note, velocity, track.name, patch=dict(track.patch))
+            releases.append(partial(self.seq.audio.note_off, note, track.name))
+        for release in releases:
+            threading.Timer(TAP_SECONDS, release).start()
 
     @command(
         "octave",
@@ -1683,9 +1777,7 @@ class CommandInterface:
             self._emit("  Clipboard is empty")
             return
         for cmd_line in self._clipboard:
-            self._emit(f"  > {cmd_line}")
-            _, out = self.handle(cmd_line)
-            self._output.extend(out)
+            self._run_nested(cmd_line)
 
     # ── Other commands ────────────────────────────────────────────────────
 
@@ -1831,9 +1923,7 @@ class CommandInterface:
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
-            self._emit(f"  > {line}")
-            _, out = self.handle(line)
-            self._output.extend(out)
+            self._run_nested(line)
             count += 1
         self._emit(f"  ✓ Ran {count} commands from {path}")
 
@@ -2036,13 +2126,13 @@ class CommandInterface:
             self._emit(f"  No clip at {track} bar {bar}")
             return
         if prop == "vol":
-            clip.volume = max(0.0, min(2.0, float(value)))
+            clip.volume = max(0.0, min(2.0, parse_decimal(value, "vol")))
         elif prop == "pan":
-            clip.pan = max(-1.0, min(1.0, float(value)))
+            clip.pan = max(-1.0, min(1.0, parse_decimal(value, "pan")))
         elif prop == "start":
-            clip.start = max(0, int(value))
+            clip.start = max(0, parse_whole_number(value, "start"))
         elif prop == "end":
-            clip.end = max(0, int(value))
+            clip.end = max(0, parse_whole_number(value, "end"))
         elif prop == "sig":
             clip.time_sig = value
         else:
@@ -2265,34 +2355,39 @@ class CommandInterface:
             # Track-level solo — fall through to cmd_solo
             return False
 
-        if cmd == "show":
-            self.seq._notify({"type": "ui", "arranger_show": args.strip()})
-            return True
-
-        if cmd == "hide":
-            self.seq._notify({"type": "ui", "arranger_hide": args.strip()})
+        if cmd in ("show", "hide"):
+            if not args:
+                self._emit(f"  Usage: {cmd} <track>")
+            elif args not in self.seq.tracks:
+                self._emit(f"  Track '{args}' not found")
+            else:
+                self._set_track_visibility(args, cmd)
             return True
 
         if cmd == "focus":
-            self.seq._notify({"type": "ui", "arranger_goto": int(args.strip())})
+            if not args:
+                self._emit("  Usage: focus <bar>")
+                return True
+            bar = parse_whole_number(args, "bar", minimum=0)
+            self.seq._notify({"type": "ui", "arranger_goto": bar})
             return True
 
         return False
 
+    def _set_track_visibility(self, track_name: str, command_name: str) -> None:
+        if command_name == "hide":
+            self._hidden_tracks.add(track_name)
+        else:
+            self._hidden_tracks.discard(track_name)
+        self.seq._notify({"type": "ui", f"arranger_{command_name}": track_name})
+        outcome = "hidden" if command_name == "hide" else "shown"
+        self._emit(f"  \u2713 Track '{track_name}' {outcome}")
+
     def _parse_bars(self, text: str) -> list[int]:
-        """Parse bar specifier (same syntax as parse_steps but no max)."""
-        bars: list[int] = []
-        for part in text.split(","):
-            part = part.strip()
-            if "-" in part:
-                m = re.match(r"(\d+)-(\d+)(?::(\d+))?", part)
-                if m:
-                    start, end = int(m.group(1)), int(m.group(2))
-                    stride = int(m.group(3)) if m.group(3) else 1
-                    bars.extend(range(start, end + 1, stride))
-            elif part.isdigit():
-                bars.append(int(part))
-        return bars
+        """Parse bar specifier (same syntax as parse_steps, without wrapping)."""
+        # An arrangement from an older session file can have later bars
+        last_bar = max([MAX_BAR, *self.seq.arrangement.clips])
+        return parse_number_ranges(text, "bars", last_bar)
 
     # ── Dispatcher ────────────────────────────────────────────────────────
 
@@ -2300,6 +2395,7 @@ class CommandInterface:
         with self._lock:
             should_continue, output = self._handle_locked(line)
             self.replace_missing_selection()
+            self.forget_deleted_tracks()
             return should_continue, output
 
     def _handle_locked(self, line: str) -> tuple[bool, list[str]]:
@@ -2308,13 +2404,28 @@ class CommandInterface:
         if not line:
             return True, []
 
+        should_continue = True
+        try:
+            should_continue = self._dispatch(line)
+        except MissingArgumentsError:
+            cmd = line.split()[0].lower()
+            self._emit(f"Usage: {self._commands[cmd].usage}")
+        except InvalidArgumentError as e:
+            self._emit(f"  Error: {e}")
+        except Exception as e:
+            logger.error("Command error: %s", line, exc_info=True)
+            self._emit(f"  Error: {e}")
+        return should_continue, self._output
+
+    def _dispatch(self, line: str) -> bool:
+        """Run one command; return False if it ends the session."""
         # ── @ prefix: track-first synth commands ─────────────────────────
         if line.startswith("@"):
             token, _, rest = line[1:].partition(" ")
             track_name = token.lower()
             self._output.extend(self._synth_dispatcher.dispatch(track_name, rest.strip()))
             self._notify_state()
-            return True, self._output
+            return True
 
         cmd, _, args = line.partition(" ")
         cmd = cmd.lower()
@@ -2329,7 +2440,7 @@ class CommandInterface:
                 self._synth_dispatcher.dispatch(track_name, f"{cmd} {args}".strip())
             )
             self._notify_state()
-            return True, self._output
+            return True
 
         # ── Modal re-routing ─────────────────────────────────────────────
         # Commands whose meaning depends on self._mode.
@@ -2351,13 +2462,13 @@ class CommandInterface:
                 handled = self._handle_arranger(cmd, args)
                 if handled:
                     self._notify_state()
-                    return True, self._output
+                    return True
                 # fall through to pattern behaviour
             elif self._mode == "rack":
                 handled = self._handle_rack(cmd, args)
                 if handled:
                     self._notify_state()
-                    return True, self._output
+                    return True
                 # fall through for unimplemented rack commands
 
         logger.debug("cmd: %s %s", cmd, args)
@@ -2383,42 +2494,36 @@ class CommandInterface:
         }
         is_meta = cmd in self._META_COMMANDS
 
-        try:
-            if not is_meta:
-                snapshot = self._snapshot()
+        if not is_meta:
+            snapshot = self._snapshot()
 
-            cmd_def = self._commands.get(cmd)
-            if cmd_def is not None:
-                result = getattr(self, cmd_def.handler)(args)
-                if result is False:
-                    return False, self._output
-            elif cmd in self._macros:
-                self._run_macro(self._macros[cmd], args)
-            else:
-                self._emit(f"  Unknown command: {cmd}. Type 'help' for commands.")
+        cmd_def = self._commands.get(cmd)
+        if cmd_def is not None:
+            result = getattr(self, cmd_def.handler)(args)
+            if result is False:
+                return False
+        elif cmd in self._macros:
+            self._run_macro(self._macros[cmd], args)
+        else:
+            self._emit(f"  Unknown command: {cmd}. Type 'help' for commands.")
 
-            if not is_meta:
-                hist_id = self._next_id
-                self._next_id += 1
-                self._history.append((hist_id, line))
-                self._undo_stack.append((hist_id, snapshot))
-                self._redo_stack.clear()
-                if len(self._undo_stack) > self._max_undo:
-                    self._undo_stack = self._undo_stack[-self._max_undo :]
+        if not is_meta:
+            hist_id = self._next_id
+            self._next_id += 1
+            self._history.append((hist_id, line))
+            self._undo_stack.append((hist_id, snapshot))
+            self._redo_stack.clear()
+            if len(self._undo_stack) > self._max_undo:
+                self._undo_stack = self._undo_stack[-self._max_undo :]
 
-            if cmd in PATTERN_COMMANDS and args:
-                pat_name = args.split()[0]
-                if pat_name in self.seq.patterns:
-                    self._select_pattern(pat_name)
+        if cmd in PATTERN_COMMANDS and args:
+            pat_name = args.split()[0]
+            if pat_name in self.seq.patterns:
+                self._select_pattern(pat_name)
 
-            self._notify_state()
-        except MissingArgumentsError:
-            self._emit(f"Usage: {self._commands[cmd].usage}")
-        except Exception as e:
-            logger.error("Command error: %s %s", cmd, args, exc_info=True)
-            self._emit(f"  Error: {e}")
+        self._notify_state()
 
-        return True, self._output
+        return True
 
     def run(self) -> None:
         print("\n🎹 MIDI Chat Sequencer")
