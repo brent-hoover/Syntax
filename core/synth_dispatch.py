@@ -6,6 +6,7 @@ import copy
 import json
 import logging
 import math
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -18,6 +19,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 PRESETS_DIR = Path(__file__).parent.parent / "presets"
+
+# One filename component: no separators, and no leading dot, which rules out "..".
+_PRESET_NAME = re.compile(r"[\w-][\w.-]*")
 
 
 class SynthDispatcher:
@@ -189,7 +193,12 @@ class SynthDispatcher:
         if len(args) < 2:
             return [f"  Usage: @{track_name} preset {sub} <name>"]
         preset_name = args[1]
-        preset_path = preset_dir / f"{preset_name}.json"
+        preset_path = _preset_path(preset_dir, preset_name)
+        if preset_path is None:
+            return [
+                f"  Invalid preset name '{preset_name}'. "
+                "Use letters, digits, '_', '-' and '.', not starting with '.'"
+            ]
 
         if sub == "save":
             patch, errors = _validate_preset(synth_name, params, track.patch)
@@ -306,6 +315,17 @@ class SynthDispatcher:
 
         self._seq._notify({"type": "ui", "synth_patch": track_name, "patch": dict(track.patch)})
         return output
+
+
+def _preset_path(preset_dir: Path, preset_name: str) -> Path | None:
+    """Return the file for `preset_name`, or None if it is not inside `preset_dir`."""
+    if _PRESET_NAME.fullmatch(preset_name) is None:
+        return None
+    preset_path = preset_dir / f"{preset_name}.json"
+    # A valid name can still be a symlink that leads out of the directory.
+    if preset_path.resolve().parent != preset_dir.resolve():
+        return None
+    return preset_path
 
 
 def _preset_errors(preset_name: str, action: str, errors: list[str]) -> list[str]:

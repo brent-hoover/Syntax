@@ -155,3 +155,53 @@ class TestPresetLoad:
         _, output = interface.handle(f"@lead preset load {preset.stem}")
         assert "Loaded" in "\n".join(output)
         assert interface.seq.tracks["lead"].patch == json.loads(preset.read_text())
+
+
+class TestPresetNames:
+    OUTSIDE_NAMES = ["../escaped", "sub/escaped", "..", ".hidden", "a\\b", "a\0b"]
+
+    @pytest.fixture()
+    def bass(self, presets_dir) -> CommandInterface:
+        (presets_dir / "sine" / "sub").mkdir(parents=True)
+        interface = _interface_with_track("bass", "sine")
+        interface.handle("@bass set attack 0.5")
+        return interface
+
+    @pytest.mark.parametrize("name", OUTSIDE_NAMES)
+    def test_save_rejects_name_that_is_not_one_plain_component(self, bass, presets_dir, name):
+        _, output = bass.handle(f"@bass preset save {name}")
+        assert "Invalid preset name" in "\n".join(output)
+        assert list(presets_dir.rglob("*.json")) == []
+
+    @pytest.mark.parametrize("name", OUTSIDE_NAMES)
+    def test_load_rejects_name_that_is_not_one_plain_component(self, bass, name):
+        _, output = bass.handle(f"@bass preset load {name}")
+        assert "Invalid preset name" in "\n".join(output)
+
+    def test_absolute_path_is_rejected_on_save_and_load(self, bass, presets_dir):
+        outside = presets_dir / "outside"
+        bass.handle(f"@bass preset save {outside}")
+        assert not outside.with_suffix(".json").exists()
+
+        outside.with_suffix(".json").write_text('{"attack": 0.1}')
+        bass.handle(f"@bass preset load {outside}")
+        assert bass.seq.tracks["bass"].patch["attack"] == pytest.approx(0.5)
+
+    def test_symlink_out_of_the_preset_directory_is_not_followed(self, bass, presets_dir):
+        outside = presets_dir / "outside.json"
+        outside.write_text('{"attack": 0.1}')
+        (presets_dir / "sine" / "link.json").symlink_to(outside)
+
+        bass.handle("@bass preset load link")
+        assert bass.seq.tracks["bass"].patch["attack"] == pytest.approx(0.5)
+
+        bass.handle("@bass preset save link")
+        assert json.loads(outside.read_text()) == {"attack": 0.1}
+
+    @pytest.mark.parametrize("name", ["warm_keys", "Lead-2", "v1.2", "808", "größe"])
+    def test_plain_name_round_trips(self, bass, name):
+        bass.handle(f"@bass preset save {name}")
+        bass.handle("@bass set attack 0.01")
+        _, output = bass.handle(f"@bass preset load {name}")
+        assert "Loaded" in "\n".join(output)
+        assert bass.seq.tracks["bass"].patch["attack"] == pytest.approx(0.5)
