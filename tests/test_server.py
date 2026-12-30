@@ -1,5 +1,6 @@
 """Tests for the FastAPI server endpoints and WebSocket."""
 
+import asyncio
 import atexit
 import json
 from unittest.mock import patch
@@ -11,6 +12,7 @@ from tests.fake_midi_output import FakeMidiOutput
 
 # server opens its MIDI output on import, so the fake must be in place first.
 with patch("core.midi_output.open_midi_output", return_value=FakeMidiOutput()):
+    import server
     from server import _autosave, _shutdown, app, chat
 
 # At exit the server autosaves to the checkout's .autosave.json, which would replace the
@@ -272,6 +274,24 @@ class TestViewStateOnConnect:
         TestClient(app).post("/api/session", json={"bpm": 120, "patterns": {"lead": lead}})
         assert _view_sent_to_new_connection()["selected_pattern"] == "lead"
 
+    def test_uploaded_session_replaces_selection_when_broadcast_fails(
+        self, sequencer_events, monkeypatch
+    ):
+        async def failing_broadcast(message):
+            raise RuntimeError("Set changed size during iteration")
+
+        chat.handle("new bass 16 0")
+        sequencer_events.clear()
+        monkeypatch.setattr(server, "broadcast", failing_broadcast)
+        lead = {"name": "lead", "steps": 16, "channel": 0, "muted": False, "data": {}}
+
+        TestClient(app, raise_server_exceptions=False).post(
+            "/api/session", json={"bpm": 120, "patterns": {"lead": lead}}
+        )
+
+        assert _view_sent_to_new_connection()["selected_pattern"] == "lead"
+        assert {"type": "ui", "select": "lead"} in sequencer_events
+
     def test_rack_focus(self):
         chat.handle("mktrack beat")
         chat.handle("instrument beat drum")
@@ -306,3 +326,33 @@ class TestViewStateIsNotSaved:
 
         for persisted in (autosaved, saved, downloaded, undo_snapshot):
             assert "view" not in persisted
+
+
+class _RecordingClient:
+    """A connected client that lets other tasks run during each send, as a slow one does."""
+
+    def __init__(self, on_send=lambda: None):
+        self.received: list[dict] = []
+        self._on_send = on_send
+
+    async def send_text(self, text: str) -> None:
+        self._on_send()
+        await asyncio.sleep(0)
+        self.received.append(json.loads(text))
+
+
+class TestBroadcast:
+    def test_client_connecting_during_broadcast_does_not_abort_it(self, monkeypatch):
+        connected_clients = set()
+        late_client = _RecordingClient()
+        early_clients = [
+            _RecordingClient(on_send=lambda: connected_clients.add(late_client)) for _ in range(2)
+        ]
+        connected_clients.update(early_clients)
+        monkeypatch.setattr(server, "clients", connected_clients)
+
+        asyncio.run(server.broadcast({"type": "output", "text": "hello"}))
+
+        for client in early_clients:
+            assert client.received == [{"type": "output", "text": "hello"}]
+        assert late_client in connected_clients

@@ -111,7 +111,8 @@ async def broadcast(message: dict):
     global clients
     data = json.dumps(message)
     disconnected = set()
-    for ws in clients:
+    # A copy, because clients can connect or disconnect while a send is waiting
+    for ws in list(clients):
         try:
             await ws.send_text(data)
         except Exception:
@@ -288,9 +289,10 @@ async def load_session(req: dict):
     else:
         chat.seq.arrangement = Arrangement()
     chat.seq.song_mode = req.get("song_mode", False)
+    # Before the broadcast, so that a failed delivery cannot leave a deleted pattern selected
+    chat.replace_missing_selection()
     chat.seq.sync_audio()
     await broadcast(chat.seq.get_state())
-    chat.replace_missing_selection()
     n_pat = len(chat.seq.patterns)
     return {"message": f"Loaded {n_pat} patterns, {chat.seq.bpm} BPM"}
 

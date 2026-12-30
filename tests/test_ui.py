@@ -346,3 +346,42 @@ class TestDeletedSelection:
         expect(selected).to_have_text("drums")
         reload_page(fresh_page)
         expect(selected).to_have_text("drums")
+
+
+def session_with_patterns(*names):
+    return {
+        "bpm": 120,
+        "patterns": {
+            name: {"name": name, "steps": 16, "channel": 0, "muted": False, "data": {}}
+            for name in names
+        },
+    }
+
+
+class TestUploadedSessionSelection:
+    def test_every_tab_selects_the_same_pattern(self, server, fresh_page):
+        run_command(fresh_page, "new bass 16 0", "Created pattern 'bass'")
+        second_tab = open_second_tab(fresh_page)
+
+        # Browsers list "1" first, the server lists "lead" first.
+        fresh_page.request.post(f"{server}/api/session", data=session_with_patterns("lead", "1"))
+
+        third_tab = open_second_tab(fresh_page)
+        for tab in (fresh_page, second_tab, third_tab):
+            expect(tab.locator(".pattern-list-item")).to_have_count(2)
+            expect(tab.locator(".pattern-list-item.selected .pattern-name")).to_have_text("lead")
+
+    @pytest.mark.parametrize("order", [("select", "state"), ("state", "select")])
+    def test_select_and_state_may_arrive_in_either_order(self, fresh_page, order):
+        run_command(fresh_page, "new bass 16 0", "Created pattern 'bass'")
+        state = {"type": "state", "playing": False, **session_with_patterns("lead", "1")}
+        messages = {"select": {"type": "ui", "select": "lead"}, "state": state}
+
+        for name in order:
+            fresh_page.evaluate(
+                "msg => Alpine.$data(document.querySelector('main')).onMessage(msg)",
+                messages[name],
+            )
+
+        expect(fresh_page.locator(".pattern-list-item")).to_have_count(2)
+        expect(fresh_page.locator(".pattern-list-item.selected .pattern-name")).to_have_text("lead")
