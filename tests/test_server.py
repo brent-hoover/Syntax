@@ -3,7 +3,7 @@
 import asyncio
 import atexit
 import json
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import WebSocketDisconnect
@@ -360,10 +360,18 @@ class TestBroadcast:
         assert late_client in connected_clients
 
 
+WEB_UI_HOSTS = ["127.0.0.1:8000", "localhost:8000", "localhost:9123", "[::1]:8000"]
+FOREIGN_ORIGINS = [
+    pytest.param("127.0.0.1:8000", "https://evil.example", id="foreign-site"),
+    pytest.param("127.0.0.1:8000", "null", id="sandboxed-page"),
+    pytest.param("127.0.0.1:8000", "http://127.0.0.1:3000", id="other-local-port"),
+    pytest.param("127.0.0.1:8000", "http://127.0.0.1.evil.example:8000", id="lookalike"),
+    pytest.param("evil.example:8000", "http://evil.example:8000", id="dns-rebinding"),
+]
+
+
 class TestWebSocketOrigin:
-    @pytest.mark.parametrize(
-        "host", ["127.0.0.1:8000", "localhost:8000", "localhost:9123", "[::1]:8000"]
-    )
+    @pytest.mark.parametrize("host", WEB_UI_HOSTS)
     def test_web_ui_origin_accepted(self, host):
         headers = {"host": host, "origin": f"http://{host}"}
         with TestClient(app).websocket_connect("/ws", headers=headers) as ws:
@@ -373,16 +381,7 @@ class TestWebSocketOrigin:
         with TestClient(app).websocket_connect("/ws", headers={"host": "127.0.0.1:8000"}) as ws:
             assert json.loads(ws.receive_text())["type"] == "state"
 
-    @pytest.mark.parametrize(
-        ("host", "origin"),
-        [
-            pytest.param("127.0.0.1:8000", "https://evil.example", id="foreign-site"),
-            pytest.param("127.0.0.1:8000", "null", id="sandboxed-page"),
-            pytest.param("127.0.0.1:8000", "http://127.0.0.1:3000", id="other-local-port"),
-            pytest.param("127.0.0.1:8000", "http://127.0.0.1.evil.example:8000", id="lookalike"),
-            pytest.param("evil.example:8000", "http://evil.example:8000", id="dns-rebinding"),
-        ],
-    )
+    @pytest.mark.parametrize(("host", "origin"), FOREIGN_ORIGINS)
     def test_foreign_origin_rejected(self, host, origin):
         headers = {"host": host, "origin": origin}
         with (
@@ -390,6 +389,63 @@ class TestWebSocketOrigin:
             TestClient(app).websocket_connect("/ws", headers=headers),
         ):
             pass
+
+
+class TestHTTPOrigin:
+    """POST routes change state, and a page can POST to any site without a preflight."""
+
+    @pytest.fixture(autouse=True)
+    def ai_creates_pattern(self):
+        """Stand in for the Anthropic API with a model that creates the pattern `from_ai`."""
+        tool_block = MagicMock(type="tool_use", input={"args": "from_ai 16"}, id="tool_1")
+        tool_block.name = "seq_new"  # `name` is reserved by the MagicMock constructor
+        client = MagicMock()
+        client.messages.create.return_value = MagicMock(
+            content=[tool_block], stop_reason="end_turn"
+        )
+        with (
+            patch.dict("os.environ", {"ANTHROPIC_API_KEY": "test-key"}),
+            patch("ai.anthropic.Anthropic", return_value=client),
+        ):
+            yield
+
+    @staticmethod
+    def post(path, headers):
+        """POST a body that changes state: session sets 171 BPM, ai creates `from_ai`."""
+        body = {"message": "x"} if path == "/api/ai" else {"bpm": 171, "patterns": {}}
+        return TestClient(app).post(path, content=json.dumps(body), headers=headers)
+
+    @staticmethod
+    def is_state_changed():
+        return chat.seq.bpm == 171 or "from_ai" in chat.seq.patterns
+
+    @pytest.mark.parametrize("path", ["/api/session", "/api/ai"])
+    @pytest.mark.parametrize("content_type", [None, "text/plain", "application/json"])
+    @pytest.mark.parametrize(("host", "origin"), FOREIGN_ORIGINS)
+    def test_foreign_origin_rejected(self, path, content_type, host, origin):
+        headers = {"host": host, "origin": origin}
+        if content_type:
+            headers["content-type"] = content_type
+
+        response = self.post(path, headers)
+
+        assert not self.is_state_changed()
+        assert response.status_code == 403
+
+    @pytest.mark.parametrize("path", ["/api/session", "/api/ai"])
+    @pytest.mark.parametrize("host", WEB_UI_HOSTS)
+    def test_web_ui_origin_accepted(self, path, host):
+        headers = {"host": host, "origin": f"http://{host}", "content-type": "application/json"}
+
+        assert self.post(path, headers).status_code == 200
+        assert self.is_state_changed()
+
+    @pytest.mark.parametrize("path", ["/api/session", "/api/ai"])
+    def test_client_without_origin_accepted(self, path):
+        response = self.post(path, {"content-type": "application/json"})
+
+        assert response.status_code == 200
+        assert self.is_state_changed()
 
 
 def save_macro_via_ws(name):
@@ -450,7 +506,7 @@ class TestMacroNames:
         session = {"bpm": 120, "patterns": {}, "macros": {"harmless": macro}}
         session_file = tmp_path / "session.json"
         session_file.write_text(json.dumps(session))
-        # Not the shared server instance: `load` would clear the state it autosaves on exit.
+        # Not the shared server instance: `load` would replace the state other tests use.
         interface = CommandInterface(FakeMidiOutput())
         interface.handle(f"load {session_file}")
 

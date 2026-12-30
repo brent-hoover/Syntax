@@ -6,7 +6,8 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi.requests import HTTPConnection
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -147,21 +148,30 @@ chat.seq.add_listener(on_sequencer_event)
 _LOOPBACK_HOSTNAMES = {"127.0.0.1", "localhost", "::1"}
 
 
-def _is_origin_allowed(ws: WebSocket) -> bool:
-    """Tell whether a WebSocket handshake comes from this server's own Web UI.
+def _is_origin_allowed(connection: HTTPConnection) -> bool:
+    """Tell whether a WebSocket handshake or POST comes from this server's own Web UI.
 
-    Browsers do not apply the same-origin policy to WebSockets, so without this check any
-    open page could send commands. Browsers always send Origin; a client without one is a
-    local program, which could forge the header anyway, so it is accepted.
+    Browsers let any page open a WebSocket or send a simple POST to this server, so without
+    this check any open page could change the session. Browsers always send Origin with both;
+    a client without one is a local program, which could forge it anyway, so it is accepted.
+    Browsers can leave Origin out of a GET, so this does not protect GET routes.
     """
-    origin = ws.headers.get("origin")
+    origin = connection.headers.get("origin")
     if origin is None:
         return True
     origin_parts = urlsplit(origin)
     # Matching Host alone would accept DNS rebinding, where a foreign name resolves to
     # 127.0.0.1. A loopback name alone would accept pages from other local servers.
     is_loopback = origin_parts.hostname in _LOOPBACK_HOSTNAMES
-    return is_loopback and origin_parts.netloc == ws.headers.get("host")
+    return is_loopback and origin_parts.netloc == connection.headers.get("host")
+
+
+def _require_allowed_origin(connection: HTTPConnection) -> None:
+    """Answer 403 to a request from a foreign page, before the route runs."""
+    if not _is_origin_allowed(connection):
+        origin = connection.headers.get("origin")
+        logger.warning("Rejected %s from origin %r", connection.url.path, origin)
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"Origin not allowed: {origin}")
 
 
 @app.websocket("/ws")
@@ -234,7 +244,7 @@ async def websocket_endpoint(ws: WebSocket):
         logger.info("WebSocket client disconnected (%d remaining)", len(clients))
 
 
-@app.post("/api/ai")
+@app.post("/api/ai", dependencies=[Depends(_require_allowed_origin)])
 async def ai_translate(req: AIRequest):
     logger.info("AI request: %s", req.message[:100])
     try:
@@ -289,7 +299,7 @@ async def get_session():
     }
 
 
-@app.post("/api/session")
+@app.post("/api/session", dependencies=[Depends(_require_allowed_origin)])
 async def load_session(req: dict):
     """Load a session from uploaded JSON."""
 
