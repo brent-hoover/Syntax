@@ -29,7 +29,7 @@ core/
 audio/
   voice.py          — Voice base class (PARAMS dict, patch support, render() interface)
   params.py         — Param dataclass (min, max, default, scale, unit, choices, validate())
-  engine.py         — AudioEngine (sounddevice stream, NoteEvent queue, voice pool)
+  engine.py         — AudioEngine (sounddevice stream, per-track voice builder threads, voice pool)
   registry.py       — VOICE_REGISTRY dict, register_voice(), get_voice()
   synths/
     sine.py         — SineVoice (sine oscillator + ADSR, declares PARAMS)
@@ -82,8 +82,10 @@ separate `self.audio_active_notes` list on the Sequencer. Then in `_run()`,
 alongside the MIDI note-off loop, check `audio_active_notes` and call
 `self.audio.note_off(note, track_name)` when expired.
 
-`AudioEngine.note_off()` already exists — it pushes a NoteEvent with velocity=0,
-which the callback uses to call `voice.release()` on matching voices.
+`AudioEngine.note_off()` already exists — it queues a NoteEvent with velocity=0 on
+the track's voice builder thread, behind any note-ons still being built. The builder
+passes it to the callback, which calls `voice.release()` on every voice with that
+note on that track. The same note on other tracks keeps sounding.
 
 ### 2. `_resolve()` in SynthDispatcher returns wrong type on error
 
@@ -234,7 +236,8 @@ def test_engine_start_stop():
     # starts and stops without error
 
 def test_engine_note_on_spawns_voice():
-    # after note_on, callback populates _voices
+    # after note_on, the track's builder thread builds the voice,
+    # then the next callback adds it to _voices
 
 # Test SynthDispatcher
 def test_set_valid_param():
@@ -308,6 +311,7 @@ uv run uvicorn server:app --reload
 - Do NOT touch `static/` files unless working on Priority 6
 - Do NOT change the command syntax established above
 - Keep audio callback (`AudioEngine._callback`) non-blocking — no Python allocations,
-  no I/O, no locks inside the callback. The event queue (SimpleQueue) is lock-free.
+  no I/O, no locks, no voice construction inside the callback. Voices are built on one
+  thread per track and reach the callback through a SimpleQueue, which is lock-free.
 - The `Voice.render()` method must also be non-blocking for the same reason.
   Pre-allocate all buffers in `__init__`.

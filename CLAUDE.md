@@ -96,7 +96,7 @@ core/
 audio/
   voice.py          — Voice base class (PARAMS dict, patch support, render() interface)
   params.py         — Param dataclass (min, max, default, scale, unit, choices, validate())
-  engine.py         — AudioEngine (sounddevice stream, NoteEvent queue, voice pool)
+  engine.py         — AudioEngine (sounddevice stream, per-track voice builder threads, voice pool)
   registry.py       — VOICE_REGISTRY dict, register_voice(), get_voice()
   synths/
     sine.py         — SineVoice (sine oscillator + ADSR)
@@ -221,4 +221,4 @@ Example: `@sine set bass attack 0.05 release 0.3`
    register_voice("<name>", MyVoice)
    ```
 
-Voice lifecycle: one `Voice` instance per sounding note, instantiated at note-on with a snapshot of the track's `patch`. `is_done` returning `True` removes the voice from the pool. The `render()` method must be non-blocking — no I/O, no locks, no Python allocations beyond pre-allocated buffers.
+Voice lifecycle: one `Voice` instance per sounding note, built after note-on from a snapshot of the track's `patch`. Construction runs on the track's voice builder thread, not in the audio callback, so `__init__` may load files. `is_done` returning `True` removes the voice from the pool. The `render()` method must be non-blocking — no I/O, no locks, no Python allocations beyond pre-allocated buffers.
