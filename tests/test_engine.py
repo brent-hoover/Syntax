@@ -406,26 +406,37 @@ class SimulatedTime(threading.Event):
     """Stands in for both the clock and the stop event of a run on the test's thread.
 
     Waiting returns at once and moves the clock on, always later than asked, as a real
-    wait does. The run stops once `last_step` has played.
+    wait does. The run stops once `last_step` has played. `oversleep` adds to the wait
+    before the given steps.
     """
 
-    def __init__(self, last_step: int, wake_delay: float = WAKE_DELAY_SECONDS) -> None:
+    def __init__(
+        self,
+        last_step: int,
+        wake_delay: float = WAKE_DELAY_SECONDS,
+        oversleep: dict[int, float] | None = None,
+    ) -> None:
         super().__init__()
         self.now = 1000.0
         self._last_step = last_step
         self._wake_delay = wake_delay
+        self._oversleep = oversleep or {}
+        self._next_step = 0
 
     def perf_counter(self) -> float:
         return self.now
 
     def wait(self, timeout: float | None = None) -> bool:
         assert timeout is not None, "the playback thread would never wake"
-        self.now += timeout + self._wake_delay
+        self.now += timeout + self._wake_delay + self._oversleep.get(self._next_step, 0)
         return self.is_set()
 
     def stop_after_last_step(self, event: dict) -> None:
         """Listener that ends the run after the last step."""
-        if event["type"] == "playhead" and event["step"] >= self._last_step:
+        if event["type"] != "playhead":
+            return
+        self._next_step = event["step"] + 1
+        if event["step"] >= self._last_step:
             self.set()
 
 
@@ -502,6 +513,17 @@ def test_step_that_overruns_does_not_cause_a_burst(monkeypatch):
     assert min(gaps) >= STEP_SECONDS - WAKE_DELAY_SECONDS
 
 
+def test_oversleeping_does_not_cause_a_burst(monkeypatch):
+    clock = SimulatedTime(last_step=6, oversleep={3: 2.5 * STEP_SECONDS})
+
+    midi_output = simulate_run(monkeypatch, clock, every_step_pattern())
+
+    times = midi_output.sent_at["note_on"]
+    gaps = [later - earlier for earlier, later in zip(times[3:], times[4:], strict=False)]
+    assert times[3] - times[2] == pytest.approx(3.5 * STEP_SECONDS)
+    assert min(gaps) >= STEP_SECONDS - WAKE_DELAY_SECONDS
+
+
 def test_short_overrun_is_made_up(monkeypatch):
     clock = SimulatedTime(last_step=5)
 
@@ -534,15 +556,15 @@ def test_each_run_starts_its_own_schedule(monkeypatch):
 
 
 def test_late_step_does_not_hold_its_note_for_an_extra_step(monkeypatch):
-    # A note of one step ends 0.1 steps before the next one, so waking later than that
-    # must not push the release past it.
+    # A note of one step ends 0.1 steps before the next one, so starting it later than
+    # that must not push the release past the next step.
     pattern = Pattern("beat", steps=100, channel=2)
     pattern.data = {1: [(60, 100, 1)]}
-    clock = SimulatedTime(last_step=4, wake_delay=0.2 * STEP_SECONDS)
+    clock = SimulatedTime(last_step=4, oversleep={1: 0.2 * STEP_SECONDS})
 
     midi_output = simulate_run(monkeypatch, clock, pattern)
 
-    assert midi_output.sent_at["note_off"] == pytest.approx([2.2 * STEP_SECONDS])
+    assert midi_output.sent_at["note_off"] == pytest.approx([2 * STEP_SECONDS + WAKE_DELAY_SECONDS])
 
 
 @pytest.mark.parametrize("bpm", [93, 97, 113, 120, 137, 174])

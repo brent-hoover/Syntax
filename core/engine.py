@@ -193,9 +193,14 @@ class Sequencer:
                 if _debug:
                     logger.debug("step %d", self.current_step)
 
-                # The real time: rounding can put the scheduled time just before the end of
-                # a note that lasts exactly until this step.
                 now = time.perf_counter()
+                if now - step_time >= self.step_duration:
+                    # Resume the beat from now: playing the missed steps at once to catch
+                    # up would sound as a burst.
+                    step_time = now
+
+                # By `now`, not `step_time`, which rounding can put just before the end of a
+                # note that lasts exactly until this step.
                 with self._notes_lock:
                     midi_expired = [(n, ch) for n, ch, t in self.active_notes if now >= t]
                     self.active_notes = [(n, ch, t) for n, ch, t in self.active_notes if now < t]
@@ -226,25 +231,13 @@ class Sequencer:
                 self.current_step += 1
                 self._notify({"type": "playhead", "step": self.current_step - 1})
 
-                step_time = self._next_step_time(step_time)
+                step_time += self.step_duration
                 sleep_time = step_time - time.perf_counter()
                 if sleep_time > 0:
                     stop_event.wait(sleep_time)
             except Exception:
                 logger.error("Exception in playback thread", exc_info=True)
                 break
-
-    def _next_step_time(self, step_time: float) -> float:
-        """Return when the step after the one due at `step_time` is due.
-
-        A playback thread that is a whole step behind resumes the beat from now, because
-        playing the missed steps at once to catch up would sound as a burst.
-        """
-        now = time.perf_counter()
-        next_step_time = step_time + self.step_duration
-        if now - next_step_time >= self.step_duration:
-            return now
-        return next_step_time
 
     def _run_pattern_step(self, step_time: float, stop_event: threading.Event) -> None:
         """Fire notes for all patterns at the current step (loop mode)."""
