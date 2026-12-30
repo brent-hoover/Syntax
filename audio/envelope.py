@@ -24,6 +24,12 @@ class LinearAdsr:
         self._position = 0  # samples since note-on, or since release
         self.is_finished = False  # the release reached zero
 
+    @property
+    def is_sustaining(self) -> bool:
+        """True while every following level is the sustain level, until release()."""
+        held_samples = self._attack_samples + 1 + self._decay_samples
+        return not self._is_released and self._position >= held_samples
+
     def release(self) -> None:
         """Fade out from the current level. Call once."""
         self._is_released = True
@@ -41,7 +47,7 @@ class LinearAdsr:
         levels = np.full(frames, self._sustain)
         # The attack takes attack_samples + 1 samples, to include both 0.0 and 1.0
         decay_start = self._attack_samples + 1
-        if self._position >= decay_start + self._decay_samples:
+        if self.is_sustaining:
             return levels
         positions = np.arange(self._position, self._position + frames)
         attack_end = max(0, min(frames, decay_start - self._position))

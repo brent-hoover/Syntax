@@ -107,9 +107,12 @@ class OnePoleLowpass:
 
 
 def lowpass_coefficients(
-    cutoff: np.ndarray, resonance: float, sample_rate: int
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Biquad low-pass (b0, b1, b2, a1, a2) from the Audio EQ Cookbook, one per cutoff."""
+    cutoff: Coefficient, resonance: float, sample_rate: int
+) -> tuple[Coefficient, Coefficient, Coefficient, Coefficient, Coefficient]:
+    """Biquad low-pass (b0, b1, b2, a1, a2) from the Audio EQ Cookbook.
+
+    An array of cutoffs gives arrays of coefficients, a single cutoff single ones.
+    """
     # Map resonance [0, 0.99] → Q [0.5, 10]
     q = 0.5 + resonance * 9.5
     w0 = 2.0 * math.pi * np.clip(cutoff, 20.0, sample_rate * 0.499) / sample_rate

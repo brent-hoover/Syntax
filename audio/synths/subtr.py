@@ -118,10 +118,14 @@ class SubtractiveVoice(Voice):
         out = filtered * amp_env * self.amplitude * float(self.p("volume"))
         return np.stack([out, out], axis=1).astype(np.float32)
 
-    def _effective_cutoff(self, frames: int) -> np.ndarray:
-        """Cutoff per sample, as opened by the filter envelope."""
+    def _effective_cutoff(self, frames: int) -> float | np.ndarray:
+        """Cutoff as opened by the filter envelope: one value per sample while it moves."""
         base_cutoff = float(self.p("cutoff"))
         if self._released:
-            return np.full(frames, base_cutoff)
-        opening = float(self.p("env_amt")) * self._filter_envelope.render(frames)
+            return base_cutoff
+        env_amt = float(self.p("env_amt"))
+        if self._filter_envelope.is_sustaining:
+            steady_cutoff = base_cutoff * (1.0 + env_amt * float(self.p("f_sustain")))
+            return max(20.0, min(20000.0, steady_cutoff))
+        opening = env_amt * self._filter_envelope.render(frames)
         return np.clip(base_cutoff * (1.0 + opening), 20.0, 20000.0)
