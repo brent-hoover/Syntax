@@ -3,11 +3,13 @@
 import asyncio
 import atexit
 import json
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 
+from core.interface import CommandInterface, Macro
 from tests.fake_midi_output import FakeMidiOutput
 
 # server opens its MIDI output on import, so the fake must be in place first.
@@ -356,3 +358,206 @@ class TestBroadcast:
         for client in early_clients:
             assert client.received == [{"type": "output", "text": "hello"}]
         assert late_client in connected_clients
+
+
+WEB_UI_HOSTS = ["127.0.0.1:8000", "localhost:8000", "localhost:9123", "[::1]:8000"]
+FOREIGN_ORIGINS = [
+    pytest.param("127.0.0.1:8000", "https://evil.example", id="foreign-site"),
+    pytest.param("127.0.0.1:8000", "null", id="sandboxed-page"),
+    pytest.param("127.0.0.1:8000", "http://127.0.0.1:3000", id="other-local-port"),
+    pytest.param("127.0.0.1:8000", "http://127.0.0.1.evil.example:8000", id="lookalike"),
+    pytest.param("evil.example:8000", "http://evil.example:8000", id="dns-rebinding"),
+]
+
+
+class TestWebSocketOrigin:
+    @pytest.mark.parametrize("host", WEB_UI_HOSTS)
+    def test_web_ui_origin_accepted(self, host):
+        headers = {"host": host, "origin": f"http://{host}"}
+        with TestClient(app).websocket_connect("/ws", headers=headers) as ws:
+            assert json.loads(ws.receive_text())["type"] == "state"
+
+    def test_client_without_origin_accepted(self):
+        with TestClient(app).websocket_connect("/ws", headers={"host": "127.0.0.1:8000"}) as ws:
+            assert json.loads(ws.receive_text())["type"] == "state"
+
+    @pytest.mark.parametrize(("host", "origin"), FOREIGN_ORIGINS)
+    def test_foreign_origin_rejected(self, host, origin):
+        headers = {"host": host, "origin": origin}
+        with (
+            pytest.raises(WebSocketDisconnect),
+            TestClient(app).websocket_connect("/ws", headers=headers),
+        ):
+            pass
+
+
+class TestHTTPOrigin:
+    """POST routes change state, and a page can POST to any site without a preflight."""
+
+    @pytest.fixture(autouse=True)
+    def ai_creates_pattern(self):
+        """Stand in for the Anthropic API with a model that creates the pattern `from_ai`."""
+        tool_block = MagicMock(type="tool_use", input={"args": "from_ai 16"}, id="tool_1")
+        tool_block.name = "seq_new"  # `name` is reserved by the MagicMock constructor
+        client = MagicMock()
+        client.messages.create.return_value = MagicMock(
+            content=[tool_block], stop_reason="end_turn"
+        )
+        with (
+            patch.dict("os.environ", {"ANTHROPIC_API_KEY": "test-key"}),
+            patch("ai.anthropic.Anthropic", return_value=client),
+        ):
+            yield
+
+    @staticmethod
+    def post(path, headers):
+        """POST a body that changes state: session sets 171 BPM, ai creates `from_ai`."""
+        body = {"message": "x"} if path == "/api/ai" else {"bpm": 171, "patterns": {}}
+        return TestClient(app).post(path, content=json.dumps(body), headers=headers)
+
+    @staticmethod
+    def is_state_changed():
+        return chat.seq.bpm == 171 or "from_ai" in chat.seq.patterns
+
+    @pytest.mark.parametrize("path", ["/api/session", "/api/ai"])
+    @pytest.mark.parametrize("content_type", [None, "text/plain", "application/json"])
+    @pytest.mark.parametrize(("host", "origin"), FOREIGN_ORIGINS)
+    def test_foreign_origin_rejected(self, path, content_type, host, origin):
+        headers = {"host": host, "origin": origin}
+        if content_type:
+            headers["content-type"] = content_type
+
+        response = self.post(path, headers)
+
+        assert not self.is_state_changed()
+        assert response.status_code == 403
+
+    @pytest.mark.parametrize("path", ["/api/session", "/api/ai"])
+    @pytest.mark.parametrize("host", WEB_UI_HOSTS)
+    def test_web_ui_origin_accepted(self, path, host):
+        headers = {"host": host, "origin": f"http://{host}", "content-type": "application/json"}
+
+        assert self.post(path, headers).status_code == 200
+        assert self.is_state_changed()
+
+    @pytest.mark.parametrize("path", ["/api/session", "/api/ai"])
+    def test_client_without_origin_accepted(self, path):
+        response = self.post(path, {"content-type": "application/json"})
+
+        assert response.status_code == 200
+        assert self.is_state_changed()
+
+
+def save_macro_via_ws(name):
+    """Send one macro_save message and return the first reply."""
+    with TestClient(app).websocket_connect("/ws") as ws:
+        ws.receive_text()  # initial state
+        ws.send_text(json.dumps({"type": "macro_save", "name": name, "commands": ["stop"]}))
+        return json.loads(ws.receive_text())
+
+
+class TestMacroNames:
+    @pytest.fixture(autouse=True)
+    def macros_dir(self, tmp_path, monkeypatch):
+        """Point MACROS_DIR into tmp_path, where `victim.json` sits just outside it."""
+        macros_dir = tmp_path / "macros"
+        macros_dir.mkdir()
+        monkeypatch.setattr("core.interface.MACROS_DIR", macros_dir)
+        monkeypatch.setattr(chat, "_macros", {})
+        return macros_dir
+
+    @pytest.fixture()
+    def victim(self, tmp_path):
+        victim = tmp_path / "victim.json"
+        victim.write_text("original")
+        return victim
+
+    @pytest.fixture(params=["relative", "absolute"])
+    def escaping_name(self, request, victim):
+        return "../victim" if request.param == "relative" else str(victim.with_suffix(""))
+
+    def test_def_cannot_write_outside(self, victim, escaping_name):
+        _, output = chat.handle(f"macro def {escaping_name} stop")
+        chat.handle(f"macro global {escaping_name}")
+
+        assert victim.read_text() == "original"
+        assert any("Invalid macro name" in line for line in output)
+
+    def test_import_cannot_write_outside(self, tmp_path, victim, escaping_name):
+        script = tmp_path / "script.txt"
+        script.write_text("stop")
+
+        _, output = chat.handle(f"macro import {escaping_name} {script}")
+        chat.handle(f"macro global {escaping_name}")
+
+        assert victim.read_text() == "original"
+        assert any("Invalid macro name" in line for line in output)
+
+    def test_macro_save_cannot_write_outside(self, victim, escaping_name):
+        reply = save_macro_via_ws(escaping_name)
+        chat.handle(f"macro global {escaping_name}")
+
+        assert victim.read_text() == "original"
+        assert "Invalid macro name" in reply["text"]
+
+    def test_macro_from_session_file_cannot_write_outside(self, tmp_path, victim, escaping_name):
+        """The key looks harmless; the name inside the macro is what builds the path."""
+        macro = Macro(name=escaping_name, commands=["stop"], params=[]).to_dict()
+        session = {"bpm": 120, "patterns": {}, "macros": {"harmless": macro}}
+        session_file = tmp_path / "session.json"
+        session_file.write_text(json.dumps(session))
+        # Not the shared server instance: `load` would replace the state other tests use.
+        interface = CommandInterface(FakeMidiOutput())
+        interface.handle(f"load {session_file}")
+
+        interface.handle("macro global harmless")
+
+        assert victim.read_text() == "original"
+        # Only project macros are written to sessions, so a refused macro must stay one.
+        assert interface._macros["harmless"].scope == "project"
+
+    def test_failed_write_keeps_macro_in_project(self, macros_dir):
+        chat.handle("macro def beat stop")
+        (macros_dir / "beat.json").mkdir()  # makes the write fail
+
+        chat.handle("macro global beat")
+
+        assert chat._macros["beat"].scope == "project"
+
+    def test_edit_refuses_name_that_cannot_be_saved(self, escaping_name):
+        events = []
+        interface = CommandInterface(FakeMidiOutput())
+        interface.seq.add_listener(events.append)
+
+        _, output = interface.handle(f"macro edit {escaping_name}")
+
+        assert not any("macro_edit" in event for event in events)
+        assert any("Invalid macro name" in line for line in output)
+
+    def test_delete_cannot_remove_file_outside(self, macros_dir, victim, escaping_name):
+        macro = Macro(name=escaping_name, commands=["stop"], params=[])
+        (macros_dir / "planted.json").write_text(json.dumps(macro.to_dict()))
+        chat._load_global_macros()
+
+        chat.handle(f"macro delete {escaping_name}")
+
+        assert victim.read_text() == "original"
+
+    @pytest.mark.parametrize("name", ["testmacro", "four-kick", "drop_2", "808", "café"])
+    def test_safe_name_can_be_saved_and_deleted(self, macros_dir, name):
+        chat.handle(f"macro def {name} stop")
+        chat.handle(f"macro global {name}")
+        assert (macros_dir / f"{name}.json").exists()
+
+        chat.handle(f"macro delete {name}")
+        assert not (macros_dir / f"{name}.json").exists()
+
+    def test_import_may_read_any_path(self, tmp_path):
+        """Owner decision (vwmz): the user may import from any path; only names are limited."""
+        script = tmp_path / "outside" / "script.txt"
+        script.parent.mkdir()
+        script.write_text("stop")
+
+        chat.handle(f"macro import mine {script}")
+
+        assert chat._macros["mine"].commands == ["stop"]

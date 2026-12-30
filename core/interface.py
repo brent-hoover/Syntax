@@ -6,7 +6,7 @@ import logging
 import random
 import re
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import mido
@@ -72,6 +72,17 @@ class Macro:
             description=d.get("description", ""),
             scope=d.get("scope", "project"),
         )
+
+
+# The name becomes a file name in MACROS_DIR, so path separators must never match.
+_MACRO_NAME_PATTERN = re.compile(r"[\w-]+")
+
+
+def macro_name_error(name: str) -> str | None:
+    """Return the message to show if `name` is not a valid macro name, else None."""
+    if _MACRO_NAME_PATTERN.fullmatch(name):
+        return None
+    return f"Invalid macro name {name!r}: use letters, digits, '-' and '_'"
 
 
 @dataclass
@@ -278,12 +289,23 @@ class CommandInterface:
             except Exception:
                 logger.error("Failed to load macro from %s", path, exc_info=True)
 
+    @staticmethod
+    def _global_macro_path(name: str) -> Path:
+        """Return the file for a global macro, raising ValueError for an invalid name.
+
+        Checked here as well as on entry because session files bring in macros unchecked.
+        """
+        if name_error := macro_name_error(name):
+            raise ValueError(name_error)
+        return MACROS_DIR / f"{name}.json"
+
     def _save_global_macro(self, macro: Macro) -> None:
+        path = self._global_macro_path(macro.name)
         MACROS_DIR.mkdir(parents=True, exist_ok=True)
-        (MACROS_DIR / f"{macro.name}.json").write_text(json.dumps(macro.to_dict(), indent=2))
+        path.write_text(json.dumps(macro.to_dict(), indent=2))
 
     def _delete_global_macro(self, name: str) -> None:
-        path = MACROS_DIR / f"{name}.json"
+        path = self._global_macro_path(name)
         if path.exists():
             path.unlink()
 
@@ -1460,6 +1482,9 @@ class CommandInterface:
         if name in self._commands:
             self._emit(f"  '{name}' is a built-in command")
             return
+        if name_error := macro_name_error(name):
+            self._emit(f"  {name_error}")
+            return
         commands = [c.strip() for c in cmd_str.split(";") if c.strip()]
         params = self._extract_params(commands)
         self._macros[name] = Macro(name=name, commands=commands, params=params, scope="project")
@@ -1476,6 +1501,9 @@ class CommandInterface:
         name, filepath = parts
         if name in self._commands:
             self._emit(f"  '{name}' is a built-in command")
+            return
+        if name_error := macro_name_error(name):
+            self._emit(f"  {name_error}")
             return
         path = Path(filepath)
         if not path.exists():
@@ -1515,12 +1543,13 @@ class CommandInterface:
             self._emit(f"    {i}. {cmd}")
 
     def _macro_delete(self, name: str) -> None:
-        macro = self._macros.pop(name, None)
+        macro = self._macros.get(name)
         if not macro:
             self._emit(f"  Macro '{name}' not found")
             return
         if macro.scope == "global":
             self._delete_global_macro(name)
+        del self._macros[name]
         self._emit(f"  ✓ Deleted macro '{name}'")
 
     def _macro_global(self, name: str) -> None:
@@ -1528,8 +1557,9 @@ class CommandInterface:
         if not macro:
             self._emit(f"  Macro '{name}' not found")
             return
+        self._save_global_macro(replace(macro, scope="global"))
+        # Only after the write: sessions leave out global macros, so a failed one would be lost.
         macro.scope = "global"
-        self._save_global_macro(macro)
         self._emit(f"  ✓ Macro '{name}' saved to global macros/")
 
     def _macro_local(self, name: str) -> None:
@@ -1541,6 +1571,9 @@ class CommandInterface:
             self._emit(f"  Macro '{name}' not found")
 
     def _macro_edit(self, name: str) -> None:
+        if name_error := macro_name_error(name):
+            self._emit(f"  {name_error}")
+            return
         macro = self._macros.get(name)
         self.seq._notify(
             {
