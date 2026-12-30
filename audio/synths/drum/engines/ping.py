@@ -29,35 +29,15 @@ class PingEngine(DrumEngine):
 
         self._phase = 0.0
         self._phase_inc = 2.0 * math.pi * self._freq / sr
-        self._sample_idx = 0
 
     def render(self, frames: int) -> np.ndarray:
-        out = np.empty(frames, dtype=np.float32)
+        indices, remaining = self._advance_decay(frames)
+        sounding = np.sin(self._phase + self._phase_inc * np.arange(len(indices))) * remaining**3
+        self._phase = (self._phase + self._phase_inc * len(indices)) % (2.0 * math.pi)
 
-        for i in range(frames):
-            idx = self._sample_idx
-
-            if idx >= self._decay_samples:
-                out[i] = 0.0
-                self._done = True
-                out[i + 1 :] = 0.0
-                break
-
-            t = idx / self._decay_samples
-            env = max(0.0, 1.0 - t) ** 3
-
-            tone = math.sin(self._phase) * env
-            self._phase += self._phase_inc
-            if self._phase > 2.0 * math.pi:
-                self._phase -= 2.0 * math.pi
-
-            sample = tone
-            if idx < self._click_samples and self._click_mix > 0:
-                click_env = 1.0 - idx / self._click_samples
-                noise = (np.random.random() * 2.0 - 1.0) * click_env * self._click_mix
-                sample += noise
-
-            out[i] = sample * self.amplitude
-            self._sample_idx += 1
-
-        return out.astype(np.float32)
+        clicks = np.count_nonzero(indices < self._click_samples) if self._click_mix > 0 else 0
+        if clicks > 0:
+            click_env = 1.0 - indices[:clicks] / self._click_samples
+            noise = np.random.random(clicks) * 2.0 - 1.0
+            sounding[:clicks] += noise * click_env * self._click_mix
+        return self._to_block(sounding, frames)
