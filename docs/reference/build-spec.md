@@ -1,6 +1,6 @@
 # Syntax (py-chat-midi) — Build Specification
 
-Purpose: enough detail for an agent to rebuild this app from scratch with the **same command language, same behaviour, same wire protocol, and same file formats**. Every item below was taken from the current code (`develop` @ `b345c66`). Where `docs/COMMANDS.md` lists a command as planned (🔲), it is **not** in this spec unless the code implements it.
+Purpose: enough detail for an agent to rebuild this app from scratch with the **same command language, same behaviour, same wire protocol, and same file formats**. Every item below was taken from the code at `develop` @ `b345c66`, except how the AudioEngine builds and releases voices (§9), which is as of `3a63d83`. Where `docs/COMMANDS.md` lists a command as planned (🔲), it is **not** in this spec unless the code implements it.
 
 ---
 
