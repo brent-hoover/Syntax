@@ -1355,7 +1355,42 @@ class TestInvalidValues:
         assert run(beat_chat, line) == ["  Error: no notes in ','"]
         assert beat_chat.seq.get_state() == state
 
-    @pytest.mark.parametrize("line", ["bpm 0", "new p 0", "auto beat cc1 0:300"])
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "put beat 0-15 128",
+            "put beat 0-15 kick,128",
+            "arp beat 128 up",
+            "euclid beat 16 128",
+            "replace beat kick 128",
+            "tap 128",
+        ],
+    )
+    def test_note_outside_the_midi_range_is_explained_and_changes_nothing(self, beat_chat, line):
+        state = beat_chat.seq.get_state()
+        assert run(beat_chat, line) == ["  Error: note 128 is outside 0-127"]
+        assert beat_chat.seq.get_state() == state
+
+    def test_named_note_outside_the_midi_range(self, beat_chat):
+        beat_chat.seq.octave_offset = 0
+        assert run(beat_chat, "put beat 0 G#10") == ["  Error: note 128 is outside 0-127"]
+        assert run(beat_chat, "put beat 0 C-2") == ["  Error: note -24 is outside 0-127"]
+
+    def test_invalid_note_from_a_session_can_be_removed(self, beat_chat):
+        beat_chat.seq.patterns["beat"].set_step(0, 200)
+        run(beat_chat, "remove beat 0 200")
+        assert beat_chat.seq.patterns["beat"].data[0] == [(36, 100, 1)]
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "bpm 0",
+            "new p 0",
+            "auto beat cc1 0:300",
+            "euclid beat 16 128",
+            "euclid beat 16 kick 128",
+        ],
+    )
     def test_does_not_end_playback(self, beat_chat, line):
         run(beat_chat, "bpm 999")
         run(beat_chat, "play")

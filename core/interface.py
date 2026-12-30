@@ -371,7 +371,21 @@ class CommandInterface:
         return midi_to_note_name(midi_num, self.seq.octave_offset)
 
     def _parse_notes(self, text: str) -> list[int]:
-        """Return at least one note, raising InvalidArgumentError if `text` has none."""
+        """Return the notes to place or play: at least one, all of them valid in MIDI."""
+        notes = self._read_notes(text)
+        for note in notes:
+            if not 0 <= note <= MAX_MIDI_NOTE:
+                raise InvalidArgumentError(f"note {note} is outside 0-{MAX_MIDI_NOTE}")
+        return notes
+
+    def _parse_note_selector(self, text: str) -> int:
+        """Return the note whose existing hits a command changes.
+
+        Any number is allowed, so that an invalid note from a session file can be removed.
+        """
+        return self._read_notes(text)[0]
+
+    def _read_notes(self, text: str) -> list[int]:
         notes = parse_note_list(text, self.seq.octave_offset)
         if not notes:
             raise InvalidArgumentError(f"no notes in {text!r}")
@@ -506,7 +520,7 @@ class CommandInterface:
             pat.muted = not pat.muted
             self._emit(f"  ✓ '{target}' {'muted' if pat.muted else 'unmuted'}")
         else:
-            note = self._parse_notes(parts[1])[0]
+            note = self._parse_note_selector(parts[1])
             if note in pat.muted_notes:
                 pat.muted_notes.discard(note)
                 self._emit(f"  ✓ Unmuted {self._note_name(note)} in '{target}'")
@@ -586,7 +600,7 @@ class CommandInterface:
                     p.muted = n != target
                 self._emit(f"  ✓ Solo '{target}'")
         else:
-            note = self._parse_notes(parts[1])[0]
+            note = self._parse_note_selector(parts[1])
             all_notes = {n for step in pat.data.values() for n, _v, _g in step}
             if pat.muted_notes == all_notes - {note}:
                 pat.muted_notes.clear()
@@ -641,7 +655,7 @@ class CommandInterface:
             return
         pat = self.seq.patterns[pat_name]
         steps = self.parse_steps(step_str, pat.steps)
-        note = self._parse_notes(note_str)[0]
+        note = self._parse_note_selector(note_str)
         new_vel = self._parse_velocity(vel_str)
         count = 0
         for s in steps:
@@ -704,7 +718,7 @@ class CommandInterface:
             return
         pat = self.seq.patterns[pat_name]
         steps = self.parse_steps(step_str, pat.steps)
-        note = self._parse_notes(note_str)[0]
+        note = self._parse_note_selector(note_str)
         count = sum(len([e for e in pat.data.get(s, []) if e[0] == note]) for s in steps)
         for s in steps:
             pat.data[s] = [(n, v, g) for n, v, g in pat.data.get(s, []) if n != note]
@@ -729,7 +743,7 @@ class CommandInterface:
         pat = self.seq.patterns[pat_name]
         if len(parts) >= 3:
             steps = self.parse_steps(parts[1], pat.steps)
-            note = self._parse_notes(parts[2])[0]
+            note = self._parse_note_selector(parts[2])
             count = 0
             for s in steps:
                 before = len(pat.data.get(s, []))
@@ -761,7 +775,7 @@ class CommandInterface:
         if pat_name not in self.seq.patterns:
             self._emit(f"  Pattern '{pat_name}' not found")
             return
-        old_note = self._parse_notes(parts[1])[0]
+        old_note = self._parse_note_selector(parts[1])
         new_note = self._parse_notes(parts[2])[0]
         pat = self.seq.patterns[pat_name]
         count = 0
@@ -795,7 +809,7 @@ class CommandInterface:
             self._emit(f"  Pattern '{pat_name}' not found")
             return
         pat = self.seq.patterns[pat_name]
-        filter_note = self._parse_notes(parts[1])[0] if len(parts) == 3 else None
+        filter_note = self._parse_note_selector(parts[1]) if len(parts) == 3 else None
         semitones = parse_whole_number(parts[2] if len(parts) == 3 else parts[1], "semitones")
         count = 0
         for step in pat.data:
@@ -1119,7 +1133,7 @@ class CommandInterface:
             self._emit("  Swing amount must be 0-100, not a step range")
             return
         if len(parts) >= 3:
-            note = self._parse_notes(parts[2])[0]
+            note = self._parse_note_selector(parts[2])
             if val == 0:
                 pat.swing_notes.pop(note, None)
                 self._emit(f"  ✓ {self._note_name(note)} in '{pat_name}' → no swing")
