@@ -285,14 +285,14 @@ The synth type comes from `track.instrument`.
 
 ## 8. Playback engine (`Sequencer`)
 
-- A daemon thread loops once per step. Step time = `60 / (bpm × steps_per_beat)`. Timing uses `perf_counter` and corrects for drift (it sleeps `step_duration − elapsed`).
+- A daemon thread loops once per step. Step time = `60 / (bpm × steps_per_beat)`. Each step is due one step time after the previous one was due, not after it ran, so late wake-ups do not slow the tempo. A tempo change applies from the step being played. If the thread falls a whole step behind, the beat resumes from the current time instead of playing the missed steps at once.
 - Each step:
   1. Send note-offs for any MIDI or audio notes whose off-time has passed. These lists are protected by `_notes_lock`.
   2. Fire the step: **pattern (loop) mode** by default, or **song mode** if `song_mode` is set.
   3. Emit `{"type":"playhead","step":n}`. The step counter is global and never resets during playback. Each pattern uses `current_step % pat.steps`, so patterns of different lengths drift against each other (polymeter).
-- **Pattern mode**: for each pattern that is not muted, send its CC lanes, then its notes. On **odd** global steps, notes with swing > 0 are delayed by `step_duration × swing/100 × 0.5` using `threading.Timer`. Notes are grouped by swing value.
+- **Pattern mode**: for each pattern that is not muted, send its CC lanes, then its notes. On **odd** global steps, notes with swing > 0 are due `step_duration × swing/100 × 0.5` after the step, using `threading.Timer`. Notes are grouped by swing value.
 - **Song mode**: `measure = step // measure_steps`. For each clip in that measure (skipping muted clips and muted patterns), play pattern step `clip.start + step_in_measure` up to `clip.end`. Playback stops after the last measure that has clips. **No command turns song mode on.** It only comes from loaded files or `POST /api/session`.
-- **Routing (`_fire_notes`)**: a muted track plays nothing. A pattern with no track sends MIDI only. MIDI sends note_on on `pat.channel`, with off-time = `now + step_duration × gate × 0.9`. Audio calls `audio.note_on(note, vel, track.name, patch=copy(track.patch))` with the same off-time. Notes in `muted_notes` are skipped. Emits `midi_out` with the notes fired.
+- **Routing (`_fire_notes`)**: a muted track plays nothing. A pattern with no track sends MIDI only. MIDI sends note_on on `pat.channel`, with off-time = `due time + step_duration × gate × 0.9`. Audio calls `audio.note_on(note, vel, track.name, patch=copy(track.patch))` with the same off-time. Notes in `muted_notes` are skipped. Emits `midi_out` with the notes fired.
 - **Port**: opens a virtual output `Chat Sequencer`. If that fails, it connects to an existing port whose name contains that text. If none exists, it prints the available ports plus a loopMIDI hint for Windows, and exits.
 - Listener system: `add_listener(cb)` / `_notify(event)`. The server bridges these callbacks to async WebSocket broadcasts.
 

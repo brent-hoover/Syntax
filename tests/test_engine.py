@@ -36,6 +36,7 @@ class HandFiredTimer:
     pending: list["HandFiredTimer"] = []
 
     def __init__(self, interval, function, args=(), kwargs=None) -> None:
+        self.interval = interval
         self._fire = lambda: function(*args, **(kwargs or {}))
 
     def start(self) -> None:
@@ -395,3 +396,182 @@ def test_note_being_sent_when_playback_stops_is_released(swing_timer):
 def test_close_closes_the_midi_output(sequencer, midi_output):
     sequencer.close()
     assert midi_output.is_closed
+
+
+STEP_SECONDS = 0.125  # one step at 120 BPM
+WAKE_DELAY_SECONDS = 0.003  # about what macOS adds to a wait of one step
+
+
+class SimulatedTime(threading.Event):
+    """Stands in for both the clock and the stop event of a run on the test's thread.
+
+    Waiting returns at once and moves the clock on, always later than asked, as a real
+    wait does. The run stops once `last_step` has played.
+    """
+
+    def __init__(self, last_step: int, wake_delay: float = WAKE_DELAY_SECONDS) -> None:
+        super().__init__()
+        self.now = 1000.0
+        self._last_step = last_step
+        self._wake_delay = wake_delay
+
+    def perf_counter(self) -> float:
+        return self.now
+
+    def wait(self, timeout: float | None = None) -> bool:
+        assert timeout is not None, "the playback thread would never wake"
+        self.now += timeout + self._wake_delay
+        return self.is_set()
+
+    def stop_after_last_step(self, event: dict) -> None:
+        """Listener that ends the run after the last step."""
+        if event["type"] == "playhead" and event["step"] >= self._last_step:
+            self.set()
+
+
+class TimedMidiOutput(FakeMidiOutput):
+    """Records when each note message is sent, in steps from the start of the run."""
+
+    def __init__(self, clock: SimulatedTime) -> None:
+        super().__init__()
+        self._clock = clock
+        self._start = clock.now
+        self.sent_at: dict[str, list[float]] = {"note_on": [], "note_off": []}
+
+    def send(self, message, /) -> None:
+        super().send(message)
+        message_type = message.dict()["type"]
+        if message_type in self.sent_at:
+            self.sent_at[message_type].append(self._clock.now - self._start)
+
+
+def simulate_run(monkeypatch, clock, pattern, listener=None) -> TimedMidiOutput:
+    """Play one run of `pattern` at 120 BPM on this thread, against the simulated clock."""
+    monkeypatch.setattr("core.engine.time", clock)
+    midi_output = TimedMidiOutput(clock)
+    sequencer = Sequencer(midi_output)
+    sequencer.patterns[pattern.name] = pattern
+    sequencer.add_listener(clock.stop_after_last_step)
+    if listener is not None:
+        sequencer.add_listener(lambda event: listener(sequencer, event))
+    sequencer._run(clock)
+    return midi_output
+
+
+def every_step_pattern(gate=1) -> Pattern:
+    pattern = Pattern("beat", steps=1, channel=9)
+    pattern.data = {0: [(42, 100, gate)]}
+    return pattern
+
+
+def test_late_wake_ups_do_not_slow_the_tempo(monkeypatch):
+    midi_output = simulate_run(monkeypatch, SimulatedTime(last_step=100), every_step_pattern())
+
+    late = WAKE_DELAY_SECONDS
+    expected = [0] + [step * STEP_SECONDS + late for step in range(1, 101)]
+    assert midi_output.sent_at["note_on"] == pytest.approx(expected)
+
+
+def test_tempo_change_applies_from_the_step_it_was_made_in(monkeypatch):
+    def double_tempo_on_step_2(sequencer, event):
+        if event["type"] == "playhead" and event["step"] == 2:
+            sequencer.bpm = 240
+
+    midi_output = simulate_run(
+        monkeypatch, SimulatedTime(last_step=4), every_step_pattern(), double_tempo_on_step_2
+    )
+
+    steps_from_start = [0, 1, 2, 2.5, 3]
+    expected = [0] + [s * STEP_SECONDS + WAKE_DELAY_SECONDS for s in steps_from_start[1:]]
+    assert midi_output.sent_at["note_on"] == pytest.approx(expected)
+
+
+def test_step_that_overruns_does_not_cause_a_burst(monkeypatch):
+    clock = SimulatedTime(last_step=6)
+    overrun_steps = 3.5
+
+    def overrun_on_step_2(_sequencer, event):
+        if event["type"] == "playhead" and event["step"] == 2:
+            clock.now += overrun_steps * STEP_SECONDS
+
+    midi_output = simulate_run(monkeypatch, clock, every_step_pattern(), overrun_on_step_2)
+
+    times = midi_output.sent_at["note_on"]
+    gaps = [later - earlier for earlier, later in zip(times[3:], times[4:], strict=False)]
+    assert times[3] - times[2] == pytest.approx(overrun_steps * STEP_SECONDS, abs=0.01)
+    assert min(gaps) >= STEP_SECONDS - WAKE_DELAY_SECONDS
+
+
+def test_short_overrun_is_made_up(monkeypatch):
+    clock = SimulatedTime(last_step=5)
+
+    def overrun_on_step_2(_sequencer, event):
+        if event["type"] == "playhead" and event["step"] == 2:
+            clock.now += 1.4 * STEP_SECONDS
+
+    midi_output = simulate_run(monkeypatch, clock, every_step_pattern(), overrun_on_step_2)
+
+    late = WAKE_DELAY_SECONDS
+    assert midi_output.sent_at["note_on"][4] == pytest.approx(4 * STEP_SECONDS + late)
+
+
+def test_each_run_starts_its_own_schedule(monkeypatch):
+    sequencer = Sequencer(FakeMidiOutput())
+    sequencer.patterns["beat"] = every_step_pattern()
+    sent_at = []
+    for pause_seconds in (0, 60):
+        clock = SimulatedTime(last_step=2)
+        clock.now += pause_seconds
+        monkeypatch.setattr("core.engine.time", clock)
+        midi_output = sequencer.port = TimedMidiOutput(clock)
+        sequencer.current_step = 0  # as play() does
+        sequencer._listeners = [clock.stop_after_last_step]
+        sequencer._run(clock)
+        sent_at.append(midi_output.sent_at["note_on"])
+
+    assert len(sent_at[0]) == 3
+    assert sent_at[1] == pytest.approx(sent_at[0])
+
+
+def test_late_step_does_not_hold_its_note_for_an_extra_step(monkeypatch):
+    # A note of one step ends 0.1 steps before the next one, so waking later than that
+    # must not push the release past it.
+    pattern = Pattern("beat", steps=100, channel=2)
+    pattern.data = {1: [(60, 100, 1)]}
+    clock = SimulatedTime(last_step=4, wake_delay=0.2 * STEP_SECONDS)
+
+    midi_output = simulate_run(monkeypatch, clock, pattern)
+
+    assert midi_output.sent_at["note_off"] == pytest.approx([2.2 * STEP_SECONDS])
+
+
+@pytest.mark.parametrize("bpm", [93, 97, 113, 120, 137, 174])
+def test_note_that_ends_exactly_on_a_step_is_released_on_it(monkeypatch, bpm):
+    pattern = Pattern("beat", steps=100, channel=2)
+    pattern.data = {step: [(60 + step, 100, 10)] for step in range(20)}  # 10 * 0.9 = 9 steps
+    released_on = {}
+
+    def watch_releases(sequencer, event):
+        if event["type"] == "playhead":
+            held = {note for note, _channel, _off_time in sequencer.active_notes}
+            for note in range(60, 60 + min(20, event["step"] + 1)):
+                if note not in held:
+                    released_on.setdefault(note - 60, event["step"])
+
+    monkeypatch.setattr(Sequencer, "step_duration", 60.0 / (bpm * 4))
+    simulate_run(monkeypatch, SimulatedTime(last_step=30, wake_delay=1e-6), pattern, watch_releases)
+
+    assert released_on == {step: step + 9 for step in range(20)}
+
+
+def test_swing_delay_counts_from_the_scheduled_step(monkeypatch, swing_timer):
+    pattern = Pattern("beat", steps=2, channel=9)
+    pattern.data = {1: [(42, 100, 1)]}
+    pattern.swing = 50
+
+    simulate_run(monkeypatch, SimulatedTime(last_step=1), pattern)
+
+    swing_seconds = STEP_SECONDS * 0.25
+    assert [timer.interval for timer in swing_timer.pending] == pytest.approx(
+        [swing_seconds - WAKE_DELAY_SECONDS]
+    )
