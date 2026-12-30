@@ -639,6 +639,70 @@ class TestDrumMapChanges:
         assert "→ drums" in "\n".join(output)
 
 
+# ── Track-level params, reset and attack ───────────────────────────────────
+
+
+class TestDrumTrackControls:
+    @staticmethod
+    def _peak(patch: dict, frames: int = 1024) -> float:
+        from audio.synths.drum import DrumVoice
+
+        voice = DrumVoice(note=36, velocity=100, patch=patch)
+        return float(np.max(np.abs(voice.render(frames))))
+
+    def test_set_volume_zero_silences_drums(self, chat):
+        chat.handle("@drums set volume 0")
+        assert self._peak(chat.seq.tracks["drums"].patch) == 0.0
+
+    def test_track_volume_scales_output(self, chat):
+        patch = chat.seq.tracks["drums"].patch
+        patch["kick"]["click"] = 0.0  # the click is random noise; drop it to compare levels
+        full = self._peak(patch)
+        chat.handle("@drums set volume 0.5")
+        assert self._peak(patch) == pytest.approx(full / 2)
+
+    def test_reset_restores_default_kit(self, chat):
+        from audio.synths.drum import DEFAULT_808_KIT
+
+        chat.handle("@drums kit kick decay 0.9")
+        chat.handle("@drums set volume 0.2")
+        chat.handle("@drums reset")
+        assert chat.seq.tracks["drums"].patch == {**DEFAULT_808_KIT, "volume": 1.0}
+
+    def test_edits_after_reset_do_not_change_default_kit(self, chat):
+        from audio.synths.drum import DEFAULT_808_KIT
+
+        chat.handle("@drums reset")
+        chat.handle("@drums kit kick decay 0.9")
+        assert DEFAULT_808_KIT["kick"]["decay"] == pytest.approx(0.4)
+
+    def test_attack_fades_sound_in(self, chat):
+        patch = chat.seq.tracks["drums"].patch
+        fast = self._peak(patch, frames=480)
+        chat.handle("@drums kit kick attack 0.1")  # 4800 samples at 48 kHz
+        assert self._peak(patch, frames=480) < fast * 0.2
+
+    def test_attack_ramp_continues_across_blocks(self, chat):
+        """The fade-in must not restart at each audio block."""
+        from audio.synths.drum import DrumVoice
+
+        patch = chat.seq.tracks["drums"].patch
+        patch["kick"]["click"] = 0.0
+        patch["kick"]["attack"] = 0.02
+        whole = DrumVoice(note=36, velocity=100, patch=patch).render(1024)
+        voice = DrumVoice(note=36, velocity=100, patch=patch)
+        blocks = np.concatenate([voice.render(256) for _ in range(4)])
+        assert np.allclose(whole, blocks)
+
+    def test_zero_attack_starts_at_full_level(self, chat):
+        patch = chat.seq.tracks["drums"].patch
+        patch["cowbell"]["attack"] = 0.0
+        from audio.synths.drum import DrumVoice
+
+        voice = DrumVoice(note=56, velocity=127, patch=patch)
+        assert np.max(np.abs(voice.render(1))) > 0.1
+
+
 # ── Registration ───────────────────────────────────────────────────────────
 
 

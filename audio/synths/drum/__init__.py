@@ -136,7 +136,7 @@ class DrumVoice(Voice):
 
     def __init__(self, note: int, velocity: int, patch: dict | None = None) -> None:
         # The patch is the whole kit: drum names map to slot dicts, and track-level
-        # params (PARAMS keys, "_master_volume") sit beside them. Any: mixed values.
+        # params (PARAMS keys) sit beside them. Any: mixed values.
         self._kit: dict[str, Any] = patch or {}
         track_params = {k: self._kit[k] for k in self.PARAMS if k in self._kit}
         super().__init__(note, velocity, track_params)
@@ -169,7 +169,10 @@ class DrumVoice(Voice):
         self._slot_pan = float(slot.get("pan", 0.0))
 
         # Master volume from track-level
-        self._master_volume = float(self._kit.get("_master_volume", 1.0))
+        self._master_volume = float(self.p("volume"))
+
+        # Fade-in length; engines shape only the decay
+        self._attack_samples = int(float(slot.get("attack", 0.001)) * self.SAMPLE_RATE)
 
         # Biquad LP filter state
         self._cutoff = float(slot.get("cutoff", 20000.0))
@@ -224,6 +227,10 @@ class DrumVoice(Voice):
 
         for i in range(frames):
             sample = raw[i]
+
+            if self._sample_idx < self._attack_samples:
+                sample *= self._sample_idx / self._attack_samples
+            self._sample_idx += 1
 
             # Biquad LP filter
             if not self._filter_bypass:

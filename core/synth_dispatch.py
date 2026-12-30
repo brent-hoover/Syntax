@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import json
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from audio.synths.drum import DEFAULT_808_KIT
 
 if TYPE_CHECKING:
     from core.engine import Sequencer
@@ -152,6 +155,8 @@ class SynthDispatcher:
             return err
         track, voice_cls, params = result
         track.patch = {k: p.default for k, p in params.items()}
+        if track.instrument == "drum":
+            track.patch.update(copy.deepcopy(DEFAULT_808_KIT))
         self._seq._notify({"type": "ui", "synth_patch": track_name, "patch": dict(track.patch)})
         return [f"  ✓ '{track_name}' reset to defaults"]
 
