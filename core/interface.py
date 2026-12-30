@@ -12,7 +12,7 @@ from pathlib import Path
 import mido
 
 from audio.registry import VOICE_REGISTRY, get_voice
-from audio.synths.drum import _NOTE_TO_NAME, DEFAULT_808_KIT
+from audio.synths.drum import DEFAULT_808_KIT, find_kit_sound
 from core.arrangement import Clip
 from core.constants import (
     _GM_DRUM_DEFAULTS,
@@ -1161,7 +1161,7 @@ class CommandInterface:
                 if not t.sends_audio or not t.instrument:
                     continue
                 if t.instrument == "drum" and isinstance(t.patch, dict):
-                    if _NOTE_TO_NAME.get(note) in t.patch:
+                    if find_kit_sound(note, t.patch) is not None:
                         track = t
                         break
                 elif t.sends_audio:

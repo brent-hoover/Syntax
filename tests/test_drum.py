@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from audio.voice import Voice
+from core.constants import _GM_DRUM_DEFAULTS, DRUM_MAP
 from tests.fake_midi_output import FakeMidiOutput
 
 
@@ -16,6 +17,25 @@ from tests.fake_midi_output import FakeMidiOutput
 def _set_sample_rate():
     Voice.SAMPLE_RATE = 48000
     yield
+
+
+@pytest.fixture(autouse=True)
+def _restore_drum_map():
+    """Undo drum map edits: DRUM_MAP is module state shared by every test."""
+    yield
+    DRUM_MAP.clear()
+    DRUM_MAP.update(_GM_DRUM_DEFAULTS)
+
+
+@pytest.fixture()
+def chat():
+    """Command interface with a 'drums' track that holds the default 808 kit."""
+    from core.interface import CommandInterface
+
+    ci = CommandInterface(FakeMidiOutput())
+    ci.handle("mktrack drums audio")
+    ci.handle("instrument drums drum")
+    return ci
 
 
 # ── Engine base ──────────────────────────────────────────────────────────────
@@ -584,6 +604,39 @@ class TestDrumVoice:
         voice.render(256)
         voice.release()  # Should not raise
         voice.render(256)  # Should still work
+
+
+# ── Drum map changes ───────────────────────────────────────────────────────
+
+
+class TestDrumMapChanges:
+    def test_voice_plays_sound_on_remapped_note(self, chat):
+        from audio.synths.drum import DrumVoice
+
+        chat.handle("drummap hihat 44")
+        voice = DrumVoice(note=44, velocity=100, patch=chat.seq.tracks["drums"].patch)
+        assert np.max(np.abs(voice.render(256))) > 0.01
+
+    def test_voice_is_silent_on_note_the_sound_moved_from(self, chat):
+        from audio.synths.drum import DrumVoice
+
+        chat.handle("drummap hihat 44")
+        voice = DrumVoice(note=42, velocity=100, patch=chat.seq.tracks["drums"].patch)
+        assert np.allclose(voice.render(256), 0.0)
+        assert voice.is_done
+
+    def test_name_without_kit_slot_does_not_hide_sound_on_same_note(self, chat):
+        """'ride' has no 808 slot, so sharing the kick's note must not silence the kick."""
+        from audio.synths.drum import DrumVoice
+
+        chat.handle("drummap ride 36")
+        voice = DrumVoice(note=36, velocity=100, patch=chat.seq.tracks["drums"].patch)
+        assert np.max(np.abs(voice.render(256))) > 0.01
+
+    def test_tap_routes_remapped_sound_to_drum_track(self, chat):
+        chat.handle("drummap hihat 44")
+        _, output = chat.handle("tap hihat")
+        assert "→ drums" in "\n".join(output)
 
 
 # ── Registration ───────────────────────────────────────────────────────────

@@ -22,9 +22,6 @@ from core.constants import DRUM_MAP
 
 logger = logging.getLogger(__name__)
 
-# Reverse map: MIDI note number → drum name
-_NOTE_TO_NAME: dict[int, str] = {v: k for k, v in DRUM_MAP.items()}
-
 
 def _slot(engine: str, **kwargs: float | str) -> dict:
     """Helper to build a kit slot dict with shared defaults."""
@@ -107,6 +104,21 @@ DEFAULT_808_KIT: dict[str, dict] = {
 }
 
 
+def find_kit_sound(note: int, kit: dict[str, Any]) -> str | None:
+    """Return the name of the kit sound that `note` plays, or None.
+
+    Reads DRUM_MAP on every call because 'drummap' and session load edit it in place.
+    When several kit sounds share a note, the last one in DRUM_MAP wins.
+    """
+    kit_sound = None
+    # Copied because this runs on the audio thread: a command that adds a name
+    # while we iterate the live dict would raise RuntimeError.
+    for drum_name, drum_note in DRUM_MAP.copy().items():
+        if drum_note == note and isinstance(kit.get(drum_name), dict):
+            kit_sound = drum_name
+    return kit_sound
+
+
 class DrumVoice(Voice):
     """Drum kit voice — one instance per note-on.
 
@@ -130,8 +142,8 @@ class DrumVoice(Voice):
         super().__init__(note, velocity, track_params)
 
         # Look up which drum sound this note maps to
-        drum_name = _NOTE_TO_NAME.get(note)
-        if drum_name is None or drum_name not in self._kit:
+        drum_name = find_kit_sound(note, self._kit)
+        if drum_name is None:
             logger.debug("DrumVoice: no kit slot for MIDI note %d", note)
             self.active = False
             self._engine: DrumEngine | None = None
