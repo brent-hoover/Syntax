@@ -4,11 +4,13 @@ Each function yields one sample at a time and returns when the sound has ended. 
 written for clarity, not speed. Change one only when the sound of that voice should change.
 """
 
+import itertools
 import math
 from collections.abc import Iterator
 
 import numpy as np
 
+from audio.synths.drum import DrumVoice
 from audio.synths.drum.engines import DrumEngine
 from audio.synths.drum.engines.sample import SampleEngine
 from audio.synths.fm import FMVoice
@@ -245,6 +247,30 @@ def scalar_slicer(voice: SlicerVoice) -> Iterator[tuple[float, float]]:
         sample = interpolated(samples, position, len(samples) - 1) * level * gain
         yield sample, sample
         position += increment
+
+
+def scalar_drum_voice(
+    voice: DrumVoice, slot: dict, engine_samples: Iterator[float]
+) -> Iterator[tuple[float, float]]:
+    """The filter rings on after the engine, up to the next multiple of 256 samples."""
+    attack_samples = int(slot.get("attack", 0.001) * voice.SAMPLE_RATE)
+    is_filtered = slot["cutoff"] < 19999.0
+    coefficients = lowpass_coefficients(slot["cutoff"], slot["resonance"], voice.SAMPLE_RATE)
+    lowpass = ScalarBiquad()
+    angle = (slot["pan"] + 1.0) * math.pi / 4.0
+    gain = slot["volume"] * float(voice.p("volume"))
+    has_engine_ended = False
+    for index in itertools.count():
+        if has_engine_ended and index % 256 == 0:
+            return
+        engine_sample = next(engine_samples, None)
+        has_engine_ended = engine_sample is None
+        sample = engine_sample or 0.0
+        if index < attack_samples:
+            sample *= index / attack_samples
+        if is_filtered:
+            sample = lowpass.next(sample, *coefficients)
+        yield sample * gain * math.cos(angle), sample * gain * math.sin(angle)
 
 
 # ── Drum engines: yield mono ──────────────────────────────────────────────

@@ -4,11 +4,12 @@ import copy
 import itertools
 import math
 from collections.abc import Callable, Iterator
+from typing import Any
 
 import numpy as np
 import pytest
 
-from audio.synths.drum import DEFAULT_808_KIT
+from audio.synths.drum import DEFAULT_808_KIT, DrumVoice
 from audio.synths.drum.engines import ENGINE_REGISTRY, DrumEngine
 from audio.synths.drum.engines.sample import SampleEngine
 from audio.synths.fm import FMVoice
@@ -259,6 +260,35 @@ def assert_engine_matches_its_scalar_version(slot, note):
             return
 
 
+DRUM_VOICE_CASES = [
+    ("kick", {}),
+    ("kick", {"attack": 0.0, "cutoff": 300.0, "resonance": 0.9, "pan": -1.0}),
+    ("snare", {"attack": 0.02, "cutoff": 4000.0, "resonance": 0.5, "pan": 0.4, "volume": 0.6}),
+    ("hihat", {"attack": 0.5, "cutoff": 8000.0, "volume": 0.3}),
+    ("clap", {"engine": "sample", "file": SAMPLE_FILE, "cutoff": 222.0, "resonance": 0.82}),
+]
+
+
+@pytest.mark.parametrize(("sound", "changes"), DRUM_VOICE_CASES)
+def test_drum_voice_matches_its_scalar_version(sound, changes):
+    slot: dict[str, Any] = {"cutoff": 20000.0, "resonance": 0.0, "pan": 0.0, "volume": 1.0}
+    slot |= {**DEFAULT_808_KIT[sound], **changes}
+    voice = DrumVoice(DRUM_MAP[sound], 100, {sound: slot, "volume": 0.7})
+    engine = ENGINE_REGISTRY[slot["engine"]](DRUM_MAP[sound], 100, slot)
+    np.random.seed(1)
+    engine_samples = SCALAR_ENGINES[slot["engine"]](engine)
+    expected = np.array(list(scalar.scalar_drum_voice(voice, slot, engine_samples)))
+
+    np.random.seed(1)
+    rendered = render_to_end(voice, BLOCK_SIZES)
+
+    assert len(expected) <= len(rendered) < len(expected) + max(BLOCK_SIZES)
+    silence = np.zeros((len(rendered) - len(expected), 2))
+    np.testing.assert_allclose(
+        rendered, np.concatenate([expected, silence]), rtol=0, atol=TOLERANCE
+    )
+
+
 # A note can start in the middle of an audio block, so a voice may get any block length
 SPLIT_CASES = [
     # At 69 the jumps of the wave fall exactly on samples, where rounding picks the side
@@ -274,6 +304,10 @@ SPLIT_CASES = [
     (SamplerVoice, 67, {"file": SAMPLE_FILE, "loop": "on", "start": 0.5, "end": 0.55}),
     (SlicerVoice, 37, {"file": SAMPLE_FILE, "slices": 4.0, "pitch": 5.0}),
     (SlicerVoice, 37, {"file": SAMPLE_FILE, "slices": 4.0, "pitch": -7.0, "reverse": "on"}),
+    *[
+        (DrumVoice, DRUM_MAP[sound], {sound: {**slot, "cutoff": 900.0, "resonance": 0.8}})
+        for sound, slot in DEFAULT_808_KIT.items()
+    ],
 ]
 SAMPLES_BEFORE_RELEASE = 256 * 40
 
