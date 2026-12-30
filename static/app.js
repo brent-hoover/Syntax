@@ -231,6 +231,7 @@ function sequencer() {
             this.rackTrack = view.rack_track;
             this.rackSound = view.rack_sound;
             this.hiddenArrangerTracks = view.hidden_tracks;
+            this.deselectHiddenClip();
         },
 
         dismissExplain() {
@@ -1025,7 +1026,13 @@ function sequencer() {
         hideArrangerTrack(trackName) {
             this.showArrangerTrack(trackName); // so that a repeated hide adds it only once
             this.hiddenArrangerTracks.push(trackName);
-            if (this.selectedClip?.track === trackName) this.selectedClip = null;
+            this.deselectHiddenClip();
+        },
+
+        deselectHiddenClip() {
+            if (this.hiddenArrangerTracks.includes(this.selectedClip?.track)) {
+                this.selectedClip = null;
+            }
         },
 
         _rebuildClipsByTrack() {

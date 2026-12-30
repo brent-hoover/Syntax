@@ -252,7 +252,7 @@ class CommandInterface:
             "rack_track": self._rack_track,
             "rack_sound": self._rack_sound,
             "synth_focus": self._synth_context[0] if self._synth_context else None,
-            "hidden_tracks": sorted(self._hidden_tracks & self.seq.tracks.keys()),
+            "hidden_tracks": sorted(self._hidden_tracks),
         }
 
     def replace_missing_selection(self) -> None:
@@ -266,6 +266,10 @@ class CommandInterface:
         self._selected_pattern = None
         if self.seq.patterns:
             self._select_pattern(next(iter(self.seq.patterns)))
+
+    def forget_deleted_tracks(self) -> None:
+        """Otherwise a new track with the name of a deleted hidden one would start hidden."""
+        self._hidden_tracks &= self.seq.tracks.keys()
 
     def _select_pattern(self, name: str) -> None:
         self._selected_pattern = name
@@ -2345,8 +2349,7 @@ class CommandInterface:
         with self._lock:
             should_continue, output = self._handle_locked(line)
             self.replace_missing_selection()
-            # Otherwise a new track with the name of a deleted hidden one would start hidden
-            self._hidden_tracks &= self.seq.tracks.keys()
+            self.forget_deleted_tracks()
             return should_continue, output
 
     def _handle_locked(self, line: str) -> tuple[bool, list[str]]:

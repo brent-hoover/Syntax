@@ -328,6 +328,7 @@ async def load_session(req: dict):
     chat.seq.song_mode = req.get("song_mode", False)
     # Before the broadcast, so that a failed delivery cannot leave a deleted pattern selected
     chat.replace_missing_selection()
+    chat.forget_deleted_tracks()
     chat.seq.sync_audio()
     await broadcast(chat.seq.get_state())
     n_pat = len(chat.seq.patterns)

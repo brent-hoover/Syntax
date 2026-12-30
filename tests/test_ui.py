@@ -317,6 +317,7 @@ class TestArrangerTrackVisibility:
         expect(headers).to_contain_text(["lead", "bass"])
 
         run_command(fresh_page, "hide lead", "Track 'lead' hidden")
+        expect(headers).to_have_count(1)
         expect(headers).to_contain_text(["bass"])
         expect(timeline_rows).to_have_count(1)
 
@@ -332,6 +333,7 @@ class TestArrangerTrackVisibility:
 
         second_tab = open_second_tab(fresh_page)
 
+        expect(second_tab.locator(".arr-track-row .arr-tname")).to_have_count(1)
         expect(second_tab.locator(".arr-track-row .arr-tname")).to_contain_text(["bass"])
 
     def test_hiding_a_track_closes_the_details_of_its_clip(self, fresh_page):

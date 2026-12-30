@@ -240,6 +240,14 @@ class TestViewStateOnConnect:
         chat.handle(f"view {mode}")
         assert _view_sent_to_new_connection()["mode"] == mode
 
+    def test_a_track_deleted_by_a_session_upload_is_no_longer_hidden(self):
+        chat.handle("mktrack lead")
+        chat.handle("view arranger")
+        chat.handle("hide lead")
+        TestClient(app).post("/api/session", json={"bpm": 120, "patterns": {}, "tracks": {}})
+        chat.handle("mktrack lead")
+        assert _view_sent_to_new_connection()["hidden_tracks"] == []
+
     @pytest.mark.parametrize("command_line", ["select bass", "put bass 0 C3", "new bass 8 0"])
     def test_commands_that_select_a_pattern(self, command_line):
         chat.handle("new bass 16 0")
