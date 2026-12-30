@@ -57,6 +57,7 @@ class SamplerVoice(Voice):
         else:
             self._start_frame = 0
             self._end_frame = 0
+            self.active = False
 
         # Pitch increment: semitone offset from reference note + manual pitch param
         semitones = (note - _REFERENCE_NOTE) + float(self.p("pitch"))
@@ -98,7 +99,7 @@ class SamplerVoice(Voice):
 
         # Resample to engine rate if needed
         engine_sr = Voice.SAMPLE_RATE
-        if file_sr != engine_sr and file_sr > 0:
+        if len(data) > 0 and file_sr != engine_sr and file_sr > 0:
             ratio = engine_sr / file_sr
             new_len = max(1, int(len(data) * ratio))
             old_idx = np.linspace(0, len(data) - 1, new_len)
@@ -153,7 +154,7 @@ class SamplerVoice(Voice):
 
     def render(self, frames: int) -> np.ndarray:
         """Render `frames` samples as a (frames, 2) float32 stereo array."""
-        if len(self._data) == 0 or not self.active:
+        if not self.active:
             return np.zeros((frames, 2), dtype=np.float32)
 
         vol = float(self.p("volume"))
