@@ -383,9 +383,9 @@ class CommandInterface:
         return parse_whole_number(text, "CC value", 0, MAX_MIDI_DATA)
 
     def parse_steps(self, text: str, max_steps: int) -> list[int]:
-        return [
-            step % max_steps for step in parse_number_ranges(text, "steps", MAX_PATTERN_STEPS - 1)
-        ]
+        # A pattern from an older session file can be longer than `new` allows
+        last_step = max(MAX_PATTERN_STEPS, max_steps) - 1
+        return [step % max_steps for step in parse_number_ranges(text, "steps", last_step)]
 
     def euclidean_rhythm(self, hits: int, steps: int) -> list[int]:
         if hits >= steps:

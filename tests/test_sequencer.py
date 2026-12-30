@@ -1322,6 +1322,11 @@ class TestInvalidValues:
         finally:
             run(beat_chat, "stop")
 
+    def test_every_step_of_a_long_pattern_from_a_session_can_be_edited(self, chat):
+        chat.seq.patterns["long"] = Pattern("long", 8192)
+        run(chat, "put long 5000 60")
+        assert chat.seq.patterns["long"].data[5000] == [(60, 100, 1)]
+
     def test_invalid_controller_from_a_session_can_be_cleared(self, beat_chat):
         beat_chat.seq.patterns["beat"].cc_auto = {128: {0: 1}, 74: {0: 1}}
         run(beat_chat, "auto beat cc128 clear")
