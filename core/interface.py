@@ -344,9 +344,14 @@ class CommandInterface:
             cmd_line = cmd_template
             for key, val in kwargs.items():
                 cmd_line = cmd_line.replace(f"${{{key}}}", val)
-            self._emit(f"  > {cmd_line}")
-            _, out = self.handle(cmd_line)
-            self._output.extend(out)
+            self._run_nested(cmd_line)
+
+    def _run_nested(self, line: str) -> None:
+        """Run `line` as part of the current command, adding its output to this command's."""
+        self._emit(f"  > {line}")
+        outer_output = self._output  # handle() starts a new list
+        _, nested_output = self.handle(line)
+        self._output = outer_output + nested_output
 
     def _require_args(self, args: str, required_count: int) -> None:
         """Abort the command when arguments are missing; the dispatcher then shows its usage."""
@@ -1716,9 +1721,7 @@ class CommandInterface:
             self._emit("  Clipboard is empty")
             return
         for cmd_line in self._clipboard:
-            self._emit(f"  > {cmd_line}")
-            _, out = self.handle(cmd_line)
-            self._output.extend(out)
+            self._run_nested(cmd_line)
 
     # ── Other commands ────────────────────────────────────────────────────
 
@@ -1864,9 +1867,7 @@ class CommandInterface:
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
-            self._emit(f"  > {line}")
-            _, out = self.handle(line)
-            self._output.extend(out)
+            self._run_nested(line)
             count += 1
         self._emit(f"  ✓ Ran {count} commands from {path}")
 

@@ -777,6 +777,57 @@ class TestMacros:
         assert any(n == 38 for n, v, g in pat.data.get(4, []))
 
 
+class TestNestedCommandOutput:
+    """Commands that run other commands show each line and its output once, in order."""
+
+    def test_macro(self, chat):
+        run(chat, "macro def demo bpm 90; bpm; list")
+        assert run(chat, "demo") == [
+            "  ▶ Running macro 'demo'",
+            "  > bpm 90",
+            "  BPM → 90.0",
+            "  > bpm",
+            "Usage: bpm <N>",
+            "  > list",
+            "  No patterns yet. Use: new <n>",
+        ]
+
+    def test_macro_inside_a_macro(self, chat):
+        run(chat, "macro def inner bpm 90")
+        run(chat, "macro def outer inner; bpm 80")
+        assert run(chat, "outer") == [
+            "  ▶ Running macro 'outer'",
+            "  > inner",
+            "  ▶ Running macro 'inner'",
+            "  > bpm 90",
+            "  BPM → 90.0",
+            "  > bpm 80",
+            "  BPM → 80.0",
+        ]
+
+    def test_script(self, chat, tmp_path):
+        script = tmp_path / "song.txt"
+        script.write_text("# tempo\nbpm 90\nbpm 80\n")
+        assert run(chat, f"run {script}") == [
+            "  > bpm 90",
+            "  BPM → 90.0",
+            "  > bpm 80",
+            "  BPM → 80.0",
+            f"  ✓ Ran 2 commands from {script}",
+        ]
+
+    def test_history_paste(self, chat):
+        run(chat, "bpm 90")
+        run(chat, "bpm 80")
+        run(chat, "history copy 1-2")
+        assert run(chat, "history paste") == [
+            "  > bpm 90",
+            "  BPM → 90.0",
+            "  > bpm 80",
+            "  BPM → 80.0",
+        ]
+
+
 # ── Display ──────────────────────────────────────────────────────────────
 
 
