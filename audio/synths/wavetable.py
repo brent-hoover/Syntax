@@ -242,7 +242,7 @@ class WavetableVoice(Voice):
         steps = np.arange(frames)
         left = self._read_table(self._phase + self._phase_inc * steps, wave_positions) * gain
         self._phase = (self._phase + self._phase_inc * frames) % TABLE_SIZE
-        if not self._detune > 0:  # also true for NaN, which `set` accepts
+        if not self._detune > 0:  # also true for NaN, which a saved session can hold
             return np.stack([left, left], axis=1).astype(np.float32)
 
         right = self._read_table(self._phase2 + self._phase_inc2 * steps, wave_positions) * gain
@@ -256,7 +256,7 @@ class WavetableVoice(Voice):
         # Exponential sweep for more musical feel
         remaining = 1.0 - np.minimum(progress, 1.0)
         positions = self._base_pos + self._sweep * (1.0 - remaining * remaining)
-        # fmin turns NaN, which `set` accepts, into 1.0. np.clip would keep it.
+        # fmin turns NaN, which a saved session can hold, into 1.0. np.clip would keep it.
         return np.fmax(0.0, np.fmin(1.0, positions)) * (self._num_waves - 1)
 
     def _read_table(self, phases: np.ndarray, wave_positions: np.ndarray) -> np.ndarray:

@@ -146,5 +146,5 @@ class SubtractiveVoice(Voice):
         else:
             filter_env = self._filter_envelope.render(frames)
         cutoff = float(self.p("cutoff")) * (1.0 + float(self.p("env_amt")) * filter_env)
-        # fmin turns NaN, which `set` accepts, into MAX_CUTOFF. np.clip would keep it.
+        # fmin turns NaN, which a saved session can hold, into MAX_CUTOFF. np.clip would keep it.
         return np.fmax(MIN_CUTOFF, np.fmin(MAX_CUTOFF, cutoff))

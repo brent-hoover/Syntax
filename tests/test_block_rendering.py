@@ -175,7 +175,7 @@ def test_empty_block_leaves_the_sound_unchanged(voice_class):
     np.testing.assert_array_equal(voice.render(100), untouched.render(100))
 
 
-# `set <param> nan` passes validation, so it can reach the audio callback
+# `set` rejects NaN, but a saved session is not checked, so it can reach the audio callback
 @pytest.mark.parametrize(
     ("voice_class", "param"),
     [
