@@ -231,6 +231,7 @@ class TestViewStateOnConnect:
             "selected_pattern": None,
             "rack_track": None,
             "rack_sound": None,
+            "hidden_tracks": [],
             "synth_focus": None,
         }
 

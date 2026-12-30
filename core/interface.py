@@ -226,6 +226,7 @@ class CommandInterface:
         self._rack_track: str | None = None
         self._rack_sound: str | None = None  # drill-down into a kit sound
         self._selected_pattern: str | None = None
+        self._hidden_tracks: set[str] = set()  # in the arranger view
         # Reentrant lock: guards shared mutable state (history, undo/redo stacks,
         # patterns, tracks) against concurrent calls from the WebSocket thread pool
         # and the AI endpoint. RLock allows the same thread to reacquire it
@@ -240,7 +241,7 @@ class CommandInterface:
     def _notify_state(self) -> None:
         self.seq._notify(self.seq.get_state())
 
-    def view_state(self) -> dict[str, str | None]:
+    def view_state(self) -> dict[str, str | None | list[str]]:
         """Return what the UI is showing, for a client that missed the one-time events.
 
         Kept out of `Sequencer.get_state()`, which is also the undo snapshot.
@@ -251,6 +252,7 @@ class CommandInterface:
             "rack_track": self._rack_track,
             "rack_sound": self._rack_sound,
             "synth_focus": self._synth_context[0] if self._synth_context else None,
+            "hidden_tracks": sorted(self._hidden_tracks & self.seq.tracks.keys()),
         }
 
     def replace_missing_selection(self) -> None:
@@ -483,9 +485,13 @@ class CommandInterface:
         parts = args.split(None, 1)
         target = parts[0]
 
-        # Track-level mute
-        if target in self.seq.tracks and target not in self.seq.patterns:
-            self._toggle_track_mute(target)
+        # Track-level mute. The arranger lists tracks, so there a track comes before
+        # a pattern of the same name.
+        is_track_first = self._mode == "arranger" and len(parts) == 1
+        if target in self.seq.tracks and (is_track_first or target not in self.seq.patterns):
+            track = self.seq.tracks[target]
+            track.muted = not track.muted
+            self._emit(f"  ✓ Track '{target}' {'muted' if track.muted else 'unmuted'}")
             return
 
         if target not in self.seq.patterns:
@@ -503,11 +509,6 @@ class CommandInterface:
             else:
                 pat.muted_notes.add(note)
                 self._emit(f"  ✓ Muted {self._note_name(note)} in '{target}'")
-
-    def _toggle_track_mute(self, track_name: str) -> None:
-        track = self.seq.tracks[track_name]
-        track.muted = not track.muted
-        self._emit(f"  ✓ Track '{track_name}' {'muted' if track.muted else 'unmuted'}")
 
     @command(
         "unmute",
@@ -2286,9 +2287,8 @@ class CommandInterface:
                 self._emit(f"  Track '{track_name}' not found")
                 return True
             if len(parts) == 1:
-                # Not cmd_mute: it prefers a pattern of the same name
-                self._toggle_track_mute(track_name)
-                return True
+                # Track-level mute — fall through to cmd_mute
+                return False
             bars_str = parts[1]
             bars = self._parse_bars(bars_str)
             toggled = 0
@@ -2311,23 +2311,33 @@ class CommandInterface:
             elif args not in self.seq.tracks:
                 self._emit(f"  Track '{args}' not found")
             else:
-                self.seq._notify({"type": "ui", f"arranger_{cmd}": args})
-                self._emit(f"  \u2713 Track '{args}' {'shown' if cmd == 'show' else 'hidden'}")
+                self._set_track_visibility(args, cmd)
             return True
 
         if cmd == "focus":
             if not args:
                 self._emit("  Usage: focus <bar>")
                 return True
-            bar = parse_whole_number(args, "bar", 0, MAX_BAR)
+            bar = parse_whole_number(args, "bar", minimum=0)
             self.seq._notify({"type": "ui", "arranger_goto": bar})
             return True
 
         return False
 
+    def _set_track_visibility(self, track_name: str, command_name: str) -> None:
+        if command_name == "hide":
+            self._hidden_tracks.add(track_name)
+        else:
+            self._hidden_tracks.discard(track_name)
+        self.seq._notify({"type": "ui", f"arranger_{command_name}": track_name})
+        outcome = "hidden" if command_name == "hide" else "shown"
+        self._emit(f"  \u2713 Track '{track_name}' {outcome}")
+
     def _parse_bars(self, text: str) -> list[int]:
         """Parse bar specifier (same syntax as parse_steps, without wrapping)."""
-        return parse_number_ranges(text, "bars", MAX_BAR)
+        # An arrangement from an older session file can have later bars
+        last_bar = max([MAX_BAR, *self.seq.arrangement.clips])
+        return parse_number_ranges(text, "bars", last_bar)
 
     # ── Dispatcher ────────────────────────────────────────────────────────
 
@@ -2335,6 +2345,8 @@ class CommandInterface:
         with self._lock:
             should_continue, output = self._handle_locked(line)
             self.replace_missing_selection()
+            # Otherwise a new track with the name of a deleted hidden one would start hidden
+            self._hidden_tracks &= self.seq.tracks.keys()
             return should_continue, output
 
     def _handle_locked(self, line: str) -> tuple[bool, list[str]]:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from core.arrangement import Clip
 from core.interface import CommandInterface
 from tests.fake_midi_output import FakeMidiOutput
 
@@ -117,6 +118,14 @@ class TestArrangerMute:
         assert chat.seq.tracks["drums"].muted is True
         assert chat.seq.patterns["drums"].muted is False
 
+    def test_mute_without_bars_can_be_undone(self, chat):
+        run(chat, "mktrack lead")
+        run(chat, "mute lead")
+        run(chat, "undo")
+        assert chat.seq.tracks["lead"].muted is False
+        run(chat, "redo")
+        assert chat.seq.tracks["lead"].muted is True
+
 
 # ── show / hide ────────────────────────────────────────────────────────────
 
@@ -131,6 +140,20 @@ class TestArrangerShowHide:
         out = run(chat, line)
         assert {"type": "ui", event_key: "perc"} in events
         assert out == [f"  \u2713 Track 'perc' {'shown' if 'show' in line else 'hidden'}"]
+
+    def test_hidden_tracks_are_part_of_the_view_state(self, chat):
+        run(chat, "mktrack lead")
+        run(chat, "hide perc")
+        run(chat, "hide lead")
+        assert chat.view_state()["hidden_tracks"] == ["lead", "perc"]
+        run(chat, "show perc")
+        assert chat.view_state()["hidden_tracks"] == ["lead"]
+
+    def test_a_deleted_track_is_forgotten(self, chat):
+        run(chat, "hide perc")
+        run(chat, "reset")
+        run(chat, "mktrack perc")
+        assert chat.view_state()["hidden_tracks"] == []
 
     @pytest.mark.parametrize("command", ["show", "hide"])
     def test_needs_an_existing_track(self, chat, command):
@@ -149,7 +172,7 @@ class TestArrangerInvalidValues:
         ("line", "output"),
         [
             ("focus", "  Usage: focus <bar>"),
-            ("focus drums", "  Error: bar must be a whole number from 0 to 9999, got 'drums'"),
+            ("focus drums", "  Error: bar must be a whole number of at least 0, got 'drums'"),
             ("put perc x drums", "  Error: bars must be like 0,4,8 or 0-15 or 0-15:2, got 'x'"),
             (
                 "put perc 0-8:0 drums",
@@ -165,6 +188,11 @@ class TestArrangerInvalidValues:
         assert run(chat, line) == [output]
         assert chat.seq.get_state() == state
 
+    def test_a_late_bar_from_a_session_can_be_cleared(self, chat):
+        chat.seq.arrangement.set_clip(20000, "perc", Clip(pattern="drums"))
+        run(chat, "clear perc 20000")
+        assert chat.seq.arrangement.clips == {}
+
     def test_does_not_lose_the_output_of_the_macro_around_it(self, chat):
         run(chat, "macro def demo bpm 90; focus bad")
         assert run(chat, "demo") == [
@@ -172,7 +200,7 @@ class TestArrangerInvalidValues:
             "  > bpm 90",
             "  BPM → 90.0",
             "  > focus bad",
-            "  Error: bar must be a whole number from 0 to 9999, got 'bad'",
+            "  Error: bar must be a whole number of at least 0, got 'bad'",
         ]
 
     @pytest.mark.parametrize("line", ["@perc set volume 1", "focus 1"])

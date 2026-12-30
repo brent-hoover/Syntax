@@ -324,6 +324,29 @@ class TestArrangerTrackVisibility:
         expect(headers).to_contain_text(["lead", "bass"])
         expect(timeline_rows).to_have_count(2)
 
+    def test_a_hidden_track_is_hidden_in_a_new_tab(self, fresh_page):
+        run_command(fresh_page, "mktrack lead", "Track 'lead' created")
+        run_command(fresh_page, "mktrack bass", "Track 'bass' created")
+        run_command(fresh_page, "view arranger", "View → arranger")
+        run_command(fresh_page, "hide lead", "Track 'lead' hidden")
+
+        second_tab = open_second_tab(fresh_page)
+
+        expect(second_tab.locator(".arr-track-row .arr-tname")).to_contain_text(["bass"])
+
+    def test_hiding_a_track_closes_the_details_of_its_clip(self, fresh_page):
+        run_command(fresh_page, "new beat 16 9", "Created pattern 'beat'")
+        run_command(fresh_page, "mktrack lead", "Track 'lead' created")
+        run_command(fresh_page, "view arranger", "View → arranger")
+        run_command(fresh_page, "put lead 0 beat", "beat → lead bars 0")
+        fresh_page.locator(".arr-rows .clip").click()
+        clip_detail = fresh_page.locator(".clip-detail")
+        expect(clip_detail).to_be_visible()
+
+        run_command(fresh_page, "hide lead", "Track 'lead' hidden")
+
+        expect(clip_detail).to_be_hidden()
+
     def test_a_new_track_is_not_hidden_by_a_deleted_one(self, fresh_page):
         run_command(fresh_page, "mktrack lead", "Track 'lead' created")
         run_command(fresh_page, "view arranger", "View → arranger")
