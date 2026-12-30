@@ -248,6 +248,19 @@ class TestAudioEngine:
         engine._callback(fake_buf, 256, None, None)
         assert engine._voices[0]._released
 
+    def test_note_off_leaves_same_note_on_other_track_sounding(self):
+        """note_off is scoped to its track: another track holding the note keeps it."""
+        engine = self._engine()
+        engine.register("bass", SineVoice)
+        engine.register("lead", SineVoice)
+        engine.note_on(60, 100, "bass")
+        engine.note_on(60, 100, "lead")
+        fake_buf = np.zeros((256, 2), dtype=np.float32)
+        engine._callback(fake_buf, 256, None, None)
+        engine.note_off(60, "bass")
+        engine._callback(fake_buf, 256, None, None)
+        assert [voice._released for voice in engine._voices] == [True, False]
+
     def test_voice_stealing(self):
         """When pool is full, oldest voice is stolen rather than note dropped."""
         from audio.engine import MAX_VOICES
@@ -529,6 +542,26 @@ class TestSamplerVoice:
         buf = v.render(256)
         np.testing.assert_array_equal(buf, 0.0)
 
+    @pytest.mark.parametrize("filepath", ["", "/no/such/file.wav"])
+    def test_voice_without_sample_leaves_the_pool(self, filepath):
+        """A sampler note with nothing to play must not occupy a voice slot."""
+        from audio.synths.sampler import SamplerVoice
+
+        engine = AudioEngine()
+        engine.register("pad", SamplerVoice)
+        fake_buf = np.zeros((256, 2), dtype=np.float32)
+        for _ in range(3):
+            engine.note_on(60, 100, "pad", patch={"file": filepath})
+            engine.note_off(60, "pad")
+            engine._callback(fake_buf, 256, None, None)
+        assert engine._voices == []
+
+    @pytest.mark.parametrize("sample_rate", [44100, 48000])
+    def test_zero_length_file_is_done(self, tmp_path, sample_rate):
+        """A valid file with no frames has nothing to play, whatever its sample rate."""
+        f = self._write_wav(tmp_path / "empty.wav", sr=sample_rate, duration=0.0)
+        assert self._make_voice(str(f)).is_done
+
     def test_cache_reuse(self, tmp_path):
         """Second voice with same file should hit the cache."""
         from audio.synths.sampler import SamplerVoice
@@ -640,3 +673,30 @@ class TestFireNotesRouting:
         self._fire_one_note(sequencer, None, audio)
         audio.note_on.assert_not_called()
         assert len(sequencer.seq.port.sent) == 1
+
+
+class TestNotePatchSnapshot:
+    """Editing a kit after a note fires must not alter the note already sent."""
+
+    @staticmethod
+    def _drum_chat(ci) -> MagicMock:
+        audio = MagicMock()
+        ci.seq.audio = audio
+        ci.handle("mktrack drums audio")
+        ci.handle("instrument drums drum")
+        ci.handle("@drums kit kick volume 0.8")
+        return audio
+
+    def test_fired_note_keeps_kit_slot_values(self, sequencer):
+        audio = self._drum_chat(sequencer)
+        pat = Pattern("beat")
+        pat.track = "drums"
+        sequencer.seq._fire_notes(pat, [(36, 100, 1)], now=0.0)
+        sequencer.handle("@drums kit kick volume 0.1")
+        assert audio.note_on.call_args.kwargs["patch"]["kick"]["volume"] == 0.8
+
+    def test_tapped_note_keeps_kit_slot_values(self, sequencer):
+        audio = self._drum_chat(sequencer)
+        sequencer.handle("tap 36 100 drums")
+        sequencer.handle("@drums kit kick volume 0.1")
+        assert audio.note_on.call_args.kwargs["patch"]["kick"]["volume"] == 0.8
