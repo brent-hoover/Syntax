@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from audio.envelope import LinearAdsr
 from audio.params import Param
 from audio.voice import Voice
 
@@ -28,58 +29,24 @@ class SineVoice(Voice):
         self._phase_inc = 2.0 * np.pi * self._freq / self.SAMPLE_RATE
 
         sr = self.SAMPLE_RATE
-        self._attack_samples = max(1, int(float(self.p("attack")) * sr))
-        self._decay_samples = max(1, int(float(self.p("decay")) * sr))
-        self._release_samples = max(1, int(float(self.p("release")) * sr))
-
-        self._env_level = 0.0
-        self._env_stage = "attack"
-        self._release_level = 0.0
-        self._sample_count = 0
-
-    def _next_envelope(self) -> float:
-        """Advance envelope by one sample, return current level."""
-        if self._env_stage == "attack":
-            self._env_level = self._sample_count / self._attack_samples
-            if self._sample_count >= self._attack_samples:
-                self._env_stage = "decay"
-                self._sample_count = 0
-                return 1.0
-        elif self._env_stage == "decay":
-            sustain = float(self.p("sustain"))
-            t = self._sample_count / self._decay_samples
-            self._env_level = 1.0 - t * (1.0 - sustain)
-            if self._sample_count >= self._decay_samples:
-                self._env_stage = "sustain"
-                self._env_level = sustain
-        elif self._env_stage == "sustain":
-            self._env_level = float(self.p("sustain"))
-        elif self._env_stage == "release":
-            t = self._sample_count / self._release_samples
-            self._env_level = self._release_level * (1.0 - t)
-            if self._sample_count >= self._release_samples:
-                self._env_level = 0.0
-                self.active = False
-                return 0.0
-
-        self._sample_count += 1
-        return self._env_level
+        self._amp_envelope = LinearAdsr(
+            max(1, int(float(self.p("attack")) * sr)),
+            max(1, int(float(self.p("decay")) * sr)),
+            float(self.p("sustain")),
+            max(1, int(float(self.p("release")) * sr)),
+        )
 
     def release(self) -> None:
         if not self._released:
             self._released = True
-            self._release_level = self._env_level
-            self._env_stage = "release"
-            self._sample_count = 0
+            self._amp_envelope.release()
 
     def render(self, frames: int) -> np.ndarray:
         """Render `frames` samples as a (frames, 2) float32 stereo array."""
-        vol = float(self.p("volume"))
-        out = np.empty(frames, dtype=np.float32)
-        for i in range(frames):
-            env = self._next_envelope()
-            out[i] = np.sin(self._phase) * env * self.amplitude * vol
-            self._phase += self._phase_inc
-            if self._phase > 2.0 * np.pi:
-                self._phase -= 2.0 * np.pi
-        return np.stack([out, out], axis=1)
+        phases = self._phase + self._phase_inc * np.arange(frames)
+        self._phase = (self._phase + self._phase_inc * frames) % (2.0 * np.pi)
+        amp_env = self._amp_envelope.render(frames)
+        self.active = not self._amp_envelope.is_finished
+
+        out = np.sin(phases) * amp_env * self.amplitude * float(self.p("volume"))
+        return np.stack([out, out], axis=1).astype(np.float32)
