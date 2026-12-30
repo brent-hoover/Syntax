@@ -628,6 +628,45 @@ class TestDrumMapChanges:
         assert np.allclose(voice.render(256), 0.0)
         assert voice.is_done
 
+    def test_drummap_moves_hits_on_drum_track_outside_channel_9(self, chat):
+        chat.handle("new beat 16 0")
+        chat.handle("assign beat drums")
+        chat.handle("put beat 0 hihat")
+        beat = chat.seq.patterns["beat"]
+        beat.muted_notes.add(42)
+        beat.swing_notes[42] = 30
+
+        chat.handle("drummap hihat 44")
+
+        assert [note for note, _, _ in beat.data[0]] == [44]
+        assert beat.muted_notes == {44}
+        assert beat.swing_notes == {44: 30}
+
+    @pytest.mark.parametrize("track_name", ["bass", None])
+    def test_drummap_leaves_melodic_pattern_alone(self, chat, track_name):
+        chat.handle("mktrack bass audio")
+        chat.handle("instrument bass sine")
+        chat.handle("new riff 16 0")
+        riff = chat.seq.patterns["riff"]
+        riff.track = track_name
+        riff.set_step(0, 42)
+
+        chat.handle("drummap hihat 44")
+
+        assert [note for note, _, _ in riff.data[0]] == [42]
+
+    def test_demo_song_drums_all_find_a_kit_sound_after_drummap(self, chat):
+        from audio.synths.drum import find_kit_sound
+
+        chat.handle("load examples/demo_song.json")
+        kit = chat.seq.tracks["drums"].patch
+        hits = chat.seq.patterns["drums_main"].data
+
+        chat.handle("drummap hihat 44")
+
+        sounds = {find_kit_sound(note, kit) for step in hits.values() for note, _, _ in step}
+        assert sounds == {"kick", "snare", "hihat"}
+
     def test_name_without_kit_slot_does_not_hide_sound_on_same_note(self, chat):
         """'ride' has no 808 slot, so sharing the kick's note must not silence the kick."""
         from audio.synths.drum import DrumVoice

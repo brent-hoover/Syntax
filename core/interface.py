@@ -1671,7 +1671,7 @@ class CommandInterface:
             replace_notes.add(gm)
         moved = 0
         for pat in self.seq.patterns.values():
-            if pat.channel != 9:
+            if not self._is_drum_pattern(pat):
                 continue
             for step in list(pat.data.keys()):
                 pat.data[step] = [
@@ -1688,6 +1688,11 @@ class CommandInterface:
         self._emit(f"  ✓ {name} → {new_note} ({self._note_name(new_note)})")
         if moved:
             self._emit(f"    Updated {moved} hit(s) in drum patterns")
+
+    def _is_drum_pattern(self, pat: Pattern) -> bool:
+        """True for patterns on MIDI channel 9 or assigned to a drum-instrument track."""
+        track = self.seq.tracks.get(pat.track) if pat.track else None
+        return pat.channel == 9 or (track is not None and track.instrument == "drum")
 
     @command("describe", "other", "show compact song overview")
     def cmd_describe(self, args: str) -> None:
