@@ -140,9 +140,10 @@ class SamplerVoice(Voice):
             self.active = False
             return np.zeros((frames, 2), dtype=np.float32)
 
-        positions = playhead_positions(self._playhead, self._inc, frames + 1)
         if self._loop:
-            positions = self._wrap_into_loop(positions)
+            positions = self._looped_positions(frames + 1)
+        else:
+            positions = playhead_positions(self._playhead, self._inc, frames + 1)
         self._playhead = float(positions[-1])
         positions = positions[:-1]
         sounding = np.count_nonzero(positions < self._end_frame)
@@ -154,8 +155,18 @@ class SamplerVoice(Voice):
         out *= amp_env * self.amplitude * float(self.p("volume"))
         return np.stack([out, out], axis=1).astype(np.float32)
 
-    def _wrap_into_loop(self, positions: np.ndarray) -> np.ndarray:
-        """Move positions past the end back to the start of the loop."""
+    def _looped_positions(self, count: int) -> np.ndarray:
+        """Return `count` positions from the playhead on, going around the loop.
+
+        One at a time on purpose: wrapping a whole block at once rounds differently, which
+        in a short loop can pick another sample.
+        """
         span = self._end_frame - self._start_frame
-        looped = self._start_frame + (positions - self._start_frame) % span
-        return np.where(positions < self._end_frame, positions, looped)
+        position = self._playhead
+        positions = []
+        for _ in range(count):
+            if position >= self._end_frame:
+                position = self._start_frame + (position - self._start_frame) % span
+            positions.append(position)
+            position += self._inc
+        return np.array(positions)

@@ -108,6 +108,11 @@ def scalar_sine(voice: SineVoice) -> Iterator[tuple[float, float]]:
 
 
 def scalar_subtractive(voice: SubtractiveVoice) -> Iterator[tuple[float, float]]:
+    """Not for notes whose cycle is a whole number of samples, such as 69 with a saw.
+
+    There the wave jumps exactly on a sample, and rounding in the voice's per-block phase
+    decides the side. That has always depended on the block sizes.
+    """
     amp_envelope = ScalarEnvelope(voice).with_release(voice)
     filter_envelope = ScalarEnvelope(voice, "f_attack", "f_decay", "f_sustain")
     lowpass = ScalarBiquad()
@@ -228,6 +233,8 @@ def scalar_slicer(voice: SlicerVoice) -> Iterator[tuple[float, float]]:
     samples = voice._data
     slice_length = len(samples) / int(float(voice.p("slices")))
     slice_index = voice.note - int(float(voice.p("root_note")))
+    if not 0 <= slice_index < int(float(voice.p("slices"))):
+        return
     start, end = int(slice_index * slice_length), int((slice_index + 1) * slice_length)
     is_reversed = voice.p("reverse") == "on"
     increment = 2.0 ** (float(voice.p("pitch")) / 12.0) * (-1.0 if is_reversed else 1.0)
@@ -267,11 +274,12 @@ def highpass_smoothing(cutoff: float, sample_rate: int) -> float:
 def scalar_dual_osc(engine: DrumEngine) -> Iterator[float]:
     pitch = 2.0 ** (engine.p("pitch") / 12.0)
     increments = [
-        TWO_PI * (engine.p(name) * pitch) / engine.SAMPLE_RATE for name in ("freq1", "freq2")
+        TWO_PI * (engine.p(name, default) * pitch) / engine.SAMPLE_RATE
+        for name, default in (("freq1", 560.0), ("freq2", 845.0))
     ]
     phases = [0.0, 0.0]
     smoothing = highpass_smoothing(500.0, engine.SAMPLE_RATE)
-    mix = engine.p("mix")
+    mix = engine.p("mix", 0.5)
     previous = filtered = 0.0
     for _, remaining in drum_decay(engine):
         mixed = (1.0 - mix) * square(phases[0]) + mix * square(phases[1])
@@ -284,13 +292,13 @@ def scalar_dual_osc(engine: DrumEngine) -> Iterator[float]:
 
 
 def scalar_metallic(engine: DrumEngine) -> Iterator[float]:
-    ratios = [1.0, 1.4471, 1.7409, 1.9307, 2.5377, 2.7619][: int(engine.p("num_oscs"))]
-    base = engine.p("freq_base") * 2.0 ** (engine.p("pitch") / 12.0)
-    spread = engine.p("freq_spread")
+    ratios = [1.0, 1.4471, 1.7409, 1.9307, 2.5377, 2.7619][: int(engine.p("num_oscs", 6))]
+    base = engine.p("freq_base", 400.0) * 2.0 ** (engine.p("pitch") / 12.0)
+    spread = engine.p("freq_spread", 1.5)
     increments = [TWO_PI * (base * (ratio * spread)) / engine.SAMPLE_RATE for ratio in ratios]
     phases = [0.0] * len(ratios)
-    w0 = TWO_PI * min(engine.p("bp_freq"), engine.SAMPLE_RATE * 0.499) / engine.SAMPLE_RATE
-    alpha = math.sin(w0) / (2.0 * max(0.1, engine.p("bp_q")))
+    w0 = TWO_PI * min(engine.p("bp_freq", 10000.0), engine.SAMPLE_RATE * 0.499) / engine.SAMPLE_RATE
+    alpha = math.sin(w0) / (2.0 * max(0.1, engine.p("bp_q", 1.0)))
     a0 = 1.0 + alpha
     bandpass = ScalarBiquad()
     for _, remaining in drum_decay(engine):
@@ -306,11 +314,11 @@ def scalar_metallic(engine: DrumEngine) -> Iterator[float]:
 
 def scalar_noise_burst(engine: DrumEngine) -> Iterator[float]:
     burst_samples = int(0.008 * engine.SAMPLE_RATE)
-    period = burst_samples + int(engine.p("burst_gap") * engine.SAMPLE_RATE)
-    smoothing = highpass_smoothing(engine.p("hp_freq"), engine.SAMPLE_RATE)
+    period = burst_samples + int(engine.p("burst_gap", 0.02) * engine.SAMPLE_RATE)
+    smoothing = highpass_smoothing(engine.p("hp_freq", 1000.0), engine.SAMPLE_RATE)
     previous = filtered = 0.0
     for index, remaining in drum_decay(engine):
-        is_burst = index // period < int(engine.p("bursts")) and index % period < burst_samples
+        is_burst = index // period < int(engine.p("bursts", 3)) and index % period < burst_samples
         noise = white_noise() * (1.0 if is_burst else 0.0)
         filtered = smoothing * (filtered + noise - previous)
         previous = noise
@@ -318,9 +326,9 @@ def scalar_noise_burst(engine: DrumEngine) -> Iterator[float]:
 
 
 def scalar_tone_noise(engine: DrumEngine) -> Iterator[float]:
-    frequency = engine.p("tone_freq") * 2.0 ** (engine.p("pitch") / 12.0)
-    smoothing = 1.0 - highpass_smoothing(engine.p("noise_cutoff"), engine.SAMPLE_RATE)
-    mix = engine.p("noise_mix")
+    frequency = engine.p("tone_freq", 180.0) * 2.0 ** (engine.p("pitch") / 12.0)
+    smoothing = 1.0 - highpass_smoothing(engine.p("noise_cutoff", 5000.0), engine.SAMPLE_RATE)
+    mix = engine.p("noise_mix", 0.6)
     noise = 0.0
     for index, remaining in drum_decay(engine):
         tone = math.sin(TWO_PI * frequency * index / engine.SAMPLE_RATE) * remaining**2
@@ -331,7 +339,7 @@ def scalar_tone_noise(engine: DrumEngine) -> Iterator[float]:
 def scalar_ping(engine: DrumEngine) -> Iterator[float]:
     frequency = 440.0 * 2.0 ** ((engine.note + engine.p("pitch") - 69) / 12.0)
     click_samples = int(0.002 * engine.SAMPLE_RATE)
-    click = engine.p("click_mix")
+    click = engine.p("click_mix", 0.3)
     for index, remaining in drum_decay(engine):
         sample = math.sin(TWO_PI * frequency * index / engine.SAMPLE_RATE) * remaining**3
         if index < click_samples and click > 0:
@@ -341,13 +349,13 @@ def scalar_ping(engine: DrumEngine) -> Iterator[float]:
 
 def scalar_pitch_sweep(engine: DrumEngine) -> Iterator[float]:
     base = 440.0 * 2.0 ** ((engine.note + engine.p("pitch") - 69) / 12.0)
-    sweep_samples = max(1, int(engine.p("sweep_time") * engine.SAMPLE_RATE))
+    sweep_samples = max(1, int(engine.p("sweep_time", 0.08) * engine.SAMPLE_RATE))
     click_samples = int(0.003 * engine.SAMPLE_RATE)
-    click = engine.p("click")
+    click = engine.p("click", 0.5)
     phase = 0.0
     for index, remaining in drum_decay(engine):
         sweep_left = 1.0 - min(1.0, index / sweep_samples)
-        frequency = base + engine.p("sweep_range") * sweep_left**2
+        frequency = base + engine.p("sweep_range", 105.0) * sweep_left**2
         phase = wrapped(phase + TWO_PI * frequency / engine.SAMPLE_RATE)
         sample = math.sin(phase) * remaining**2
         if index < click_samples and click > 0:

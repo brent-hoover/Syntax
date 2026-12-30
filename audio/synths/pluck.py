@@ -230,16 +230,14 @@ class PluckVoice(Voice):
             last_cell = len(line) - 1
             stop = last_cell if start < last_cell else len(line)
             stop = min(stop, start + frames - done)
-            following_cell = stop % len(line)
-
-            current = line[start:stop].copy()
-            following = np.append(line[start + 1 : stop], line[following_cell])
-            line[start:stop] = loss * (current + following)
+            current = line[start:stop]
+            following = line[start + 1 : stop + 1] if stop < len(line) else line[:1]
 
             # Fractional delay for tuning accuracy (linear interpolation)
             count = stop - start
             rendered[done : done + count] = current + self._frac * (following - current)
-            self._pos = following_cell
+            line[start:stop] = loss * (current + following)
+            self._pos = stop % len(line)
             done += count
         return rendered
 

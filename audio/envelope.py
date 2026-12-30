@@ -38,13 +38,15 @@ class LinearAdsr:
 
     def render(self, frames: int) -> np.ndarray:
         """Return the next `frames` levels as float64, zero once the release has ended."""
+        if frames == 0:
+            return np.zeros(0)
         levels = self._render_release(frames) if self._is_released else self._render_held(frames)
         self._position += frames
         self._level = float(levels[-1])
         return levels
 
     def _render_held(self, frames: int) -> np.ndarray:
-        levels = np.full(frames, self._sustain)
+        levels = np.full(frames, self._sustain, dtype=np.float64)
         # The attack takes attack_samples + 1 samples, to include both 0.0 and 1.0
         decay_start = self._attack_samples + 1
         if self.is_sustaining:

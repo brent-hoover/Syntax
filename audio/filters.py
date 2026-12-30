@@ -15,7 +15,10 @@ Coefficient = float | np.ndarray
 
 
 class Biquad:
-    """Second-order filter. Coefficients are one number per block, or one per sample."""
+    """Second-order filter.
+
+    The five coefficients are all single numbers, or all arrays with one per sample.
+    """
 
     def __init__(self) -> None:
         self._x1 = self._x2 = 0.0

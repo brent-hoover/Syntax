@@ -11,6 +11,10 @@ from audio.filters import Biquad, lowpass_coefficients
 from audio.params import Param
 from audio.voice import Voice
 
+# Range of the filter's cutoff in Hz, however far the envelope opens it
+MIN_CUTOFF = 20.0
+MAX_CUTOFF = 20000.0
+
 
 class SubtractiveVoice(Voice):
     """Oscillator with biquad low-pass filter and dual ADSR (amp + filter)."""
@@ -121,11 +125,15 @@ class SubtractiveVoice(Voice):
     def _effective_cutoff(self, frames: int) -> float | np.ndarray:
         """Cutoff as opened by the filter envelope: one value per sample while it moves."""
         base_cutoff = float(self.p("cutoff"))
-        if self._released:
-            return base_cutoff
         env_amt = float(self.p("env_amt"))
+        if self._released:
+            return _limit_cutoff(base_cutoff)
         if self._filter_envelope.is_sustaining:
-            steady_cutoff = base_cutoff * (1.0 + env_amt * float(self.p("f_sustain")))
-            return max(20.0, min(20000.0, steady_cutoff))
-        opening = env_amt * self._filter_envelope.render(frames)
-        return np.clip(base_cutoff * (1.0 + opening), 20.0, 20000.0)
+            return _limit_cutoff(base_cutoff * (1.0 + env_amt * float(self.p("f_sustain"))))
+        cutoffs = base_cutoff * (1.0 + env_amt * self._filter_envelope.render(frames))
+        return np.fmax(MIN_CUTOFF, np.fmin(MAX_CUTOFF, cutoffs))
+
+
+def _limit_cutoff(cutoff: float) -> float:
+    # Argument order matters: NaN, which `set` accepts, becomes MAX_CUTOFF as with np.fmin
+    return max(MIN_CUTOFF, min(MAX_CUTOFF, cutoff))

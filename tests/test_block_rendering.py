@@ -1,6 +1,7 @@
 """Every voice renders in blocks what its sample-by-sample version in scalar_voices.py defines."""
 
 import itertools
+import math
 from collections.abc import Callable, Iterator
 
 import numpy as np
@@ -88,6 +89,15 @@ VOICE_CASES: list[tuple[type[Voice], Callable, int, dict]] = [
     (SamplerVoice, scalar.scalar_sampler, 67, {"start": 0.2, "end": 0.7, "pitch": -3.0}),
     (SamplerVoice, scalar.scalar_sampler, 65, {"loop": "on", "start": 0.5, "end": 0.55}),
     (SamplerVoice, scalar.scalar_sampler, 60, {"loop": "on", "start": 0.5, "end": 0.2}),
+    # Three samples long at a fractional speed: a rounding error picks another sample
+    (
+        SamplerVoice,
+        scalar.scalar_sampler,
+        60,
+        {"loop": "on", "end": 0.0005, "pitch": 12 * math.log2(1.2)},
+    ),
+    (SlicerVoice, scalar.scalar_slicer, 35, {}),
+    (SlicerVoice, scalar.scalar_slicer, 40, {"slices": 4.0}),
     (SlicerVoice, scalar.scalar_slicer, 36, {}),
     (SlicerVoice, scalar.scalar_slicer, 38, {"slices": 4.0, "pitch": 5.0}),
     (SlicerVoice, scalar.scalar_slicer, 37, {"slices": 4.0, "pitch": -7.0, "reverse": "on"}),
@@ -112,6 +122,8 @@ def test_voice_matches_its_scalar_version(
     ):
         if block_index == blocks_before_release:
             voice.release()
+            # The scalar version follows this flag, so it cannot notice a missing release
+            assert voice._released or voice.is_done
         expected, has_ended = take_block(reference, frames)
         rendered = voice.render(frames)
 
@@ -130,12 +142,60 @@ def test_held_pluck_ends_once_it_is_quiet():
     voice = PluckVoice(108, 100, {"damping": 0.01, "brightness": 0.2})
     reference = scalar.scalar_pluck(voice)
 
-    while not voice.is_done:
+    for block_count in range(1, MAX_BLOCKS):
         expected, _ = take_block(reference, 256)
-        rendered = voice.render(256)
-        np.testing.assert_allclose(rendered, expected, rtol=0, atol=TOLERANCE)
+        np.testing.assert_allclose(voice.render(256), expected, rtol=0, atol=TOLERANCE)
+        has_rung = block_count * 256 > voice.SAMPLE_RATE * 0.1
+        is_quiet = np.abs(expected).max() < 0.0001
+        assert voice.is_done == (has_rung and is_quiet)
+        if voice.is_done:
+            return
+    pytest.fail("the held pluck never ended")
 
-    assert 0 < np.abs(rendered).max() < 0.0001
+
+@pytest.mark.parametrize(
+    "voice_class",
+    [SineVoice, SubtractiveVoice, FMVoice, WavetableVoice, SamplerVoice, SlicerVoice],
+)
+def test_empty_block_leaves_the_sound_unchanged(voice_class):
+    patch = {"file": SAMPLE_FILE}
+    voice, untouched = voice_class(36, 100, patch), voice_class(36, 100, patch)
+    voice.render(100)
+    untouched.render(100)
+
+    assert voice.render(0).shape == (0, 2)
+    assert not voice.is_done
+    np.testing.assert_array_equal(voice.render(100), untouched.render(100))
+
+
+# `set <param> nan` passes validation, so it can reach the audio callback
+@pytest.mark.parametrize(
+    ("voice_class", "param"),
+    [
+        (SubtractiveVoice, "cutoff"),
+        (SubtractiveVoice, "env_amt"),
+        (WavetableVoice, "position"),
+        (WavetableVoice, "sweep"),
+        (WavetableVoice, "detune"),
+    ],
+)
+def test_clamped_param_set_to_nan_stays_out_of_the_mix(voice_class, param):
+    voice = voice_class(60, 100, {param: math.nan})
+
+    assert np.isfinite(voice.render(256)).all()
+    voice.release()
+    assert np.isfinite(voice.render(256)).all()
+
+
+def test_release_keeps_the_cutoff_limit():
+    # A preset file can hold a cutoff above the limit of 20 kHz
+    above_limit = SubtractiveVoice(80, 100, {"cutoff": 22000.0, "env_amt": 0.0})
+    at_limit = SubtractiveVoice(80, 100, {"cutoff": 20000.0, "env_amt": 0.0})
+    for voice in (above_limit, at_limit):
+        voice.render(256)
+        voice.release()
+
+    np.testing.assert_array_equal(above_limit.render(256), at_limit.render(256))
 
 
 SCALAR_ENGINES = {
@@ -157,6 +217,12 @@ ENGINE_CASES = [(sound, {}) for sound in DEFAULT_808_KIT] + [
     ("rimshot", {"click_mix": 0.0}),
     ("clap", {"engine": "sample", "file": SAMPLE_FILE, "pitch": 24.0}),
     ("rimshot", {"engine": "sample", "file": SAMPLE_FILE, "pitch": 27.3}),
+    # `kit` can switch a slot to an engine whose own params the slot does not have
+    *[
+        ("kick", {"engine": name})
+        for name in ("tone_noise", "metallic", "noise_burst", "dual_osc", "ping")
+    ],
+    ("snare", {"engine": "pitch_sweep"}),
 ]
 
 
