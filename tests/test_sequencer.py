@@ -1191,3 +1191,32 @@ def test_command_interface_import_does_not_load_audio_backend():
         [sys.executable, "-c", probe], capture_output=True, text=True, check=True
     )
     assert completed.stdout.strip() == "False"
+
+
+# ── Missing arguments ────────────────────────────────────────────────────
+
+
+class TestMissingArguments:
+    @pytest.mark.parametrize(
+        ("line", "usage"),
+        [
+            ("bpm", "bpm <N>"),
+            ("new", "new <n> [steps] [ch]"),
+            ("mute", "mute <pattern|track> [note]"),
+            ("solo", "solo <pattern|track> [note]"),
+            ("cc", "cc <ch> <cc#> <val>"),
+            ("cc 0 74", "cc <ch> <cc#> <val>"),
+            ("pc", "pc <ch> <program>"),
+            ("pc 0", "pc <ch> <program>"),
+        ],
+    )
+    def test_shows_the_command_usage(self, chat, line, usage):
+        assert run(chat, line) == [f"Usage: {usage}"]
+
+    def test_leaves_undo_and_redo_untouched(self, chat):
+        run(chat, "bpm 140")
+        run(chat, "undo")
+        run(chat, "mute")
+        assert run(chat, "undo") == ["  Nothing to undo"]
+        run(chat, "redo")
+        assert chat.seq.bpm == 140
