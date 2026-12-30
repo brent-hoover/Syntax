@@ -28,6 +28,7 @@ class Voice:
         self, note: int, velocity: int, patch: dict[str, ParamValue] | None = None
     ) -> None:
         self.note = note
+        self.track_name = ""  # set by AudioEngine, so note-off can be scoped to a track
         self.velocity = velocity
         self.amplitude = velocity / 127.0
         self.active = True

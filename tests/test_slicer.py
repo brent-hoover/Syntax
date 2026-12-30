@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+import soundfile as sf
 
 from audio.synths.slicer import SlicerVoice
 
@@ -19,6 +20,23 @@ class TestSlicerVoice:
         voice = SlicerVoice(60, 100)
         buf = voice.render(256)
         assert np.max(np.abs(buf)) == 0.0
+
+    @pytest.mark.parametrize("sample_rate", [44100, 48000])
+    def test_zero_length_file_is_done(self, tmp_path, sample_rate):
+        """A valid file with no frames has nothing to play, whatever its sample rate."""
+        empty_file = tmp_path / "empty.wav"
+        sf.write(str(empty_file), np.zeros(0, dtype=np.float32), sample_rate)
+        assert SlicerVoice(36, 100, {"file": str(empty_file)}).is_done
+
+    @pytest.mark.parametrize("filepath", ["", "/no/such/file.wav"])
+    def test_voice_without_sample_is_done(self, filepath):
+        assert SlicerVoice(36, 100, {"file": filepath}).is_done
+
+    def test_release_of_silent_voice_keeps_it_done(self):
+        """Note-off can reach a voice that had nothing to play before it is discarded."""
+        voice = SlicerVoice(36, 100)
+        voice.release()
+        assert voice.is_done
 
     def test_synth_name(self):
         assert SlicerVoice.SYNTH_NAME == "slicer"

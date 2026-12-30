@@ -112,7 +112,7 @@ class SlicerVoice(Voice):
             data = data.mean(axis=1)
 
         engine_sr = Voice.SAMPLE_RATE
-        if file_sr != engine_sr and file_sr > 0:
+        if len(data) > 0 and file_sr != engine_sr and file_sr > 0:
             ratio = engine_sr / file_sr
             new_len = max(1, int(len(data) * ratio))
             old_idx = np.linspace(0, len(data) - 1, new_len)
@@ -188,7 +188,8 @@ class SlicerVoice(Voice):
         return self._env_level
 
     def release(self) -> None:
-        if not self._released:
+        # A voice with nothing to play is finished on arrival and has no envelope
+        if self.active and not self._released:
             self._released = True
             self._release_level = self._env_level
             self._env_stage = "release"

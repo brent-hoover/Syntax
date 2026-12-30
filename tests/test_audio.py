@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
 
-from audio.engine import AudioEngine
+from audio.engine import MAX_VOICES, AudioEngine
+from audio.synths.drum import DrumVoice
+from audio.synths.sampler import SamplerVoice
 from audio.synths.sine import SineVoice
 from audio.synths.subtr import SubtractiveVoice
 from audio.voice import Voice
@@ -42,6 +46,23 @@ def sequencer():
 
     ci = CommandInterface(FakeMidiOutput())
     return ci
+
+
+def start_engine_without_device() -> AudioEngine:
+    """A started engine whose stream is faked, so tests drive the callback themselves."""
+    with patch("sounddevice.OutputStream"):
+        engine = AudioEngine()
+        engine.start()
+    return engine
+
+
+def render_pending_notes(engine: AudioEngine) -> None:
+    """Let every voice builder finish its queued notes, then run one callback."""
+    for builder in engine._voice_builders.values():
+        builder._note_events.put(None)
+        builder._thread.join(timeout=2.0)
+    engine._voice_builders.clear()
+    engine._callback(np.zeros((256, 2), dtype=np.float32), 256, None, None)
 
 
 # ── Voice base class ──────────────────────────────────────────────────────────
@@ -201,8 +222,7 @@ class TestAudioEngine:
     """Tests use the callback directly to avoid needing a real audio device."""
 
     def _engine(self) -> AudioEngine:
-        """Return an AudioEngine without starting the sounddevice stream."""
-        return AudioEngine()
+        return start_engine_without_device()
 
     def test_start_stop(self):
         """start/stop lifecycle — patches the real sounddevice stream."""
@@ -232,8 +252,7 @@ class TestAudioEngine:
         engine = self._engine()
         engine.register("test", SineVoice)
         engine.note_on(60, 100, "test")
-        fake_buf = np.zeros((256, 2), dtype=np.float32)
-        engine._callback(fake_buf, 256, None, None)
+        render_pending_notes(engine)
         assert len(engine._voices) == 1
 
     def test_note_off_releases_voice(self):
@@ -241,23 +260,32 @@ class TestAudioEngine:
         engine = self._engine()
         engine.register("test", SineVoice)
         engine.note_on(60, 100, "test")
-        fake_buf = np.zeros((256, 2), dtype=np.float32)
-        engine._callback(fake_buf, 256, None, None)
+        render_pending_notes(engine)
         assert len(engine._voices) == 1
         engine.note_off(60, "test")
-        engine._callback(fake_buf, 256, None, None)
+        render_pending_notes(engine)
         assert engine._voices[0]._released
+
+    def test_note_off_leaves_same_note_on_other_track_sounding(self):
+        """note_off is scoped to its track: another track holding the note keeps it."""
+        engine = self._engine()
+        engine.register("bass", SineVoice)
+        engine.register("lead", SineVoice)
+        engine.note_on(60, 100, "bass")
+        engine.note_on(60, 100, "lead")
+        render_pending_notes(engine)
+        engine.note_off(60, "bass")
+        render_pending_notes(engine)
+        released_by_track = {voice.track_name: voice._released for voice in engine._voices}
+        assert released_by_track == {"bass": True, "lead": False}
 
     def test_voice_stealing(self):
         """When pool is full, oldest voice is stolen rather than note dropped."""
-        from audio.engine import MAX_VOICES
-
         engine = self._engine()
         engine.register("test", SineVoice)
         for note in range(MAX_VOICES + 5):
             engine.note_on(note % 128, 100, "test")
-        fake_buf = np.zeros((256, 2), dtype=np.float32)
-        engine._callback(fake_buf, 256, None, None)
+        render_pending_notes(engine)
         # Voice stealing keeps exactly MAX_VOICES voices (oldest removed)
         assert len(engine._voices) == MAX_VOICES
 
@@ -265,9 +293,196 @@ class TestAudioEngine:
         """note_on for an unregistered track should not crash."""
         engine = self._engine()
         engine.note_on(60, 100, "no_such_track")
-        fake_buf = np.zeros((256, 2), dtype=np.float32)
-        engine._callback(fake_buf, 256, None, None)
+        render_pending_notes(engine)
         assert len(engine._voices) == 0
+
+
+class TestVoiceBuilder:
+    """Voices are built on their own thread: construction may read and resample a file."""
+
+    @pytest.fixture()
+    def engine(self):
+        engine = start_engine_without_device()
+        yield engine
+        engine.stop()
+
+    @staticmethod
+    def _wait_until(is_reached) -> None:
+        deadline = time.monotonic() + 1.0
+        while not is_reached():
+            if time.monotonic() > deadline:
+                pytest.fail("condition not reached within 1s")
+            time.sleep(0.001)
+
+    @staticmethod
+    def _render_until(engine: AudioEngine, is_reached) -> None:
+        """Run the callback until the condition holds, or fail after two seconds."""
+        fake_buf = np.zeros((256, 2), dtype=np.float32)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            engine._callback(fake_buf, 256, None, None)
+            if is_reached():
+                return
+            time.sleep(0.001)
+        pytest.fail("condition not reached within 2s")
+
+    def test_voice_is_not_built_by_note_on_or_the_callback(self, engine):
+        """This test calls both note_on and the callback, so neither may build the voice."""
+        building_threads = []
+
+        class ThreadRecordingVoice(SineVoice):
+            def __init__(self, *args) -> None:
+                building_threads.append(threading.current_thread())
+                super().__init__(*args)
+
+        engine.register("test", ThreadRecordingVoice)
+        engine.note_on(60, 100, "test")
+        self._render_until(engine, lambda: engine._voices)
+        assert len(building_threads) == 1
+        assert building_threads[0] is not threading.current_thread()
+
+    def test_note_off_during_slow_build_still_releases_the_voice(self, engine):
+        """A note-off must not overtake the note-on whose voice is still loading."""
+        may_finish_building = threading.Event()
+
+        class SlowVoice(SineVoice):
+            def __init__(self, *args) -> None:
+                may_finish_building.wait(timeout=2.0)
+                super().__init__(*args)
+
+        engine.register("test", SlowVoice)
+        engine.note_on(60, 100, "test", patch={"release": 1.0})
+        engine.note_off(60, "test")
+        engine._callback(np.zeros((256, 2), dtype=np.float32), 256, None, None)
+        may_finish_building.set()
+        self._render_until(engine, lambda: engine._voices and engine._voices[0]._released)
+
+    def test_failed_build_is_logged_and_later_notes_play(self, engine, caplog):
+        """A patch the voice rejects costs that note only, not the audio engine."""
+        engine.register("test", SineVoice)
+        engine.note_on(60, 100, "test", patch={"attack": "not-a-number"})
+        engine.note_on(62, 100, "test")
+        self._render_until(engine, lambda: engine._voices)
+        assert [voice.note for voice in engine._voices] == [62]
+        assert "track 'test'" in caplog.text
+
+    def test_slow_build_does_not_hold_up_other_tracks(self, engine):
+        """While one track loads a sample, a note sounding on another can still end."""
+        may_finish_building = threading.Event()
+
+        class SlowVoice(SineVoice):
+            def __init__(self, *args) -> None:
+                may_finish_building.wait(timeout=5.0)
+                super().__init__(*args)
+
+        engine.register("slow", SlowVoice)
+        engine.register("test", SineVoice)
+        engine.note_on(60, 100, "test", patch={"release": 1.0})
+        self._render_until(engine, lambda: engine._voices)
+        engine.note_on(60, 100, "slow")
+        engine.note_off(60, "test")
+        try:
+            self._render_until(engine, lambda: engine._voices[0]._released)
+        finally:
+            may_finish_building.set()
+
+    def test_stop_skips_voices_not_yet_being_built(self, engine):
+        """stop() waits for the build in progress, not for the whole backlog."""
+        build_started = threading.Event()
+        may_finish_building = threading.Event()
+        built_notes = []
+
+        class SlowVoice(SineVoice):
+            def __init__(self, note, *args) -> None:
+                built_notes.append(note)
+                build_started.set()
+                may_finish_building.wait(timeout=2.0)
+                super().__init__(note, *args)
+
+        engine.register("test", SlowVoice)
+        engine.note_on(60, 100, "test")
+        engine.note_on(62, 100, "test")
+        assert build_started.wait(timeout=2.0)
+        builder = engine._voice_builders["test"]
+        stopping = threading.Thread(target=engine.stop)
+        stopping.start()
+        self._wait_until(lambda: builder._is_cancelled)
+        may_finish_building.set()
+        stopping.join(timeout=2.0)
+        assert not stopping.is_alive()
+        assert built_notes == [60]
+
+    def test_stop_cancels_every_track_before_waiting_on_any(self, engine):
+        """A slow load on the first track must not let the second start another build."""
+        both_builds_started = threading.Barrier(3)
+        may_finish = {"first": threading.Event(), "second": threading.Event()}
+        built = []
+
+        def blocking_voice(track_name: str) -> type[SineVoice]:
+            class BlockingVoice(SineVoice):
+                def __init__(self, note, *args) -> None:
+                    built.append((track_name, note))
+                    if note == 60:
+                        both_builds_started.wait(timeout=2.0)
+                        may_finish[track_name].wait(timeout=2.0)
+                    super().__init__(note, *args)
+
+            return BlockingVoice
+
+        for track_name in may_finish:
+            engine.register(track_name, blocking_voice(track_name))
+            engine.note_on(60, 100, track_name)
+            engine.note_on(62, 100, track_name)
+        both_builds_started.wait(timeout=2.0)
+        second_builder = engine._voice_builders["second"]
+        stopping = threading.Thread(target=engine.stop)
+        stopping.start()
+        # The first build is still blocked here, so stop() cannot have joined it yet
+        self._wait_until(lambda: second_builder._is_cancelled)
+        may_finish["second"].set()
+        may_finish["first"].set()
+        stopping.join(timeout=2.0)
+        assert not stopping.is_alive()
+        assert sorted(built) == [("first", 60), ("second", 60)]
+
+    def test_queued_note_keeps_the_instrument_it_was_played_with(self, engine):
+        """Changing a track's instrument must not pair the new voice with the old patch."""
+        build_started = threading.Event()
+        may_finish_building = threading.Event()
+
+        class SlowVoice(SineVoice):
+            def __init__(self, *args) -> None:
+                build_started.set()
+                may_finish_building.wait(timeout=2.0)
+                super().__init__(*args)
+
+        engine.register("test", SlowVoice)
+        engine.note_on(60, 100, "test")
+        engine.note_on(62, 100, "test")
+        assert build_started.wait(timeout=2.0)
+        engine.register("test", SubtractiveVoice)
+        may_finish_building.set()
+        self._render_until(engine, lambda: len(engine._voices) == 2)
+        assert [type(voice) for voice in engine._voices] == [SlowVoice, SlowVoice]
+
+    def test_silent_voice_does_not_steal_from_a_full_pool(self, engine):
+        engine.register("test", SineVoice)
+        for note in range(MAX_VOICES):
+            engine.note_on(note, 100, "test")
+        self._render_until(engine, lambda: len(engine._voices) == MAX_VOICES)
+        sounding_voices = list(engine._voices)
+        engine._start_voice(SamplerVoice(60, 100))
+        assert engine._voices == sounding_voices
+
+    def test_notes_pending_at_stop_do_not_sound_after_restart(self, engine):
+        engine.register("test", SineVoice)
+        engine.note_on(60, 100, "test")
+        engine.stop()
+        with patch("sounddevice.OutputStream"):
+            engine.start()
+        engine.note_on(62, 100, "test")
+        self._render_until(engine, lambda: engine._voices)
+        assert [voice.note for voice in engine._voices] == [62]
 
 
 # ── SynthDispatcher ───────────────────────────────────────────────────────────
@@ -529,6 +744,25 @@ class TestSamplerVoice:
         buf = v.render(256)
         np.testing.assert_array_equal(buf, 0.0)
 
+    @pytest.mark.parametrize("filepath", ["", "/no/such/file.wav"])
+    def test_voice_without_sample_leaves_the_pool(self, filepath):
+        """A sampler note with nothing to play must not occupy a voice slot."""
+        from audio.synths.sampler import SamplerVoice
+
+        engine = start_engine_without_device()
+        engine.register("pad", SamplerVoice)
+        for _ in range(3):
+            engine.note_on(60, 100, "pad", patch={"file": filepath})
+            engine.note_off(60, "pad")
+            render_pending_notes(engine)
+        assert engine._voices == []
+
+    @pytest.mark.parametrize("sample_rate", [44100, 48000])
+    def test_zero_length_file_is_done(self, tmp_path, sample_rate):
+        """A valid file with no frames has nothing to play, whatever its sample rate."""
+        f = self._write_wav(tmp_path / "empty.wav", sr=sample_rate, duration=0.0)
+        assert self._make_voice(str(f)).is_done
+
     def test_cache_reuse(self, tmp_path):
         """Second voice with same file should hit the cache."""
         from audio.synths.sampler import SamplerVoice
@@ -640,3 +874,54 @@ class TestFireNotesRouting:
         self._fire_one_note(sequencer, None, audio)
         audio.note_on.assert_not_called()
         assert len(sequencer.seq.port.sent) == 1
+
+
+class TestNotePatchSnapshot:
+    """Editing a kit after a note fires must not alter the note already sent."""
+
+    @pytest.fixture()
+    def engine(self, sequencer):
+        """The sequencer's audio engine, with a drum kit on track 'drums'."""
+        engine = start_engine_without_device()
+        sequencer.seq.audio = engine
+        sequencer.handle("mktrack drums audio")
+        sequencer.handle("instrument drums drum")
+        sequencer.handle("@drums kit kick volume 0.8")
+        yield engine
+        engine.stop()
+
+    @staticmethod
+    def _kick_volume(engine: AudioEngine) -> float:
+        render_pending_notes(engine)
+        [voice] = engine._voices
+        assert isinstance(voice, DrumVoice)
+        return voice._kit["kick"]["volume"]
+
+    def test_fired_note_keeps_kit_slot_values(self, sequencer, engine):
+        pat = Pattern("beat")
+        pat.track = "drums"
+        sequencer.seq._fire_notes(pat, [(36, 100, 1)], now=0.0)
+        sequencer.handle("@drums kit kick volume 0.1")
+        assert self._kick_volume(engine) == 0.8
+
+    def test_tapped_note_keeps_kit_slot_values(self, sequencer, engine):
+        sequencer.handle("tap 36 100 drums")
+        sequencer.handle("@drums kit kick volume 0.1")
+        assert self._kick_volume(engine) == 0.8
+
+    def test_kit_edit_while_a_note_fires_does_not_raise(self, sequencer, engine):
+        """An error here would end the playback thread."""
+        slot = sequencer.seq.tracks["drums"].patch["kick"]
+
+        class EditsSlotWhenCopied:
+            """Stands in for a kit edit arriving partway through the copy."""
+
+            def __deepcopy__(self, memo):
+                slot["added_param"] = 1.0
+                return self
+
+        slot["file"] = EditsSlotWhenCopied()
+        pat = Pattern("beat")
+        pat.track = "drums"
+        sequencer.seq._fire_notes(pat, [(36, 100, 1)], now=0.0)
+        assert self._kick_volume(engine) == 0.8
