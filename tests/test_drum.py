@@ -783,6 +783,71 @@ class TestDrumMapMovesHits:
         assert "Updated" not in "\n".join(output)
 
 
+class TestUndoAfterDrummap:
+    """Undo keeps the drum map and converts the restored hits to it."""
+
+    @pytest.fixture(params=[0, 9], ids=["drum-track", "channel-9"])
+    def beat_chat(self, chat, request):
+        chat.handle(f"new beat 16 {request.param}")
+        if request.param != 9:
+            chat.handle("assign beat drums")
+        chat.handle("put beat 0 kick")
+        chat.handle("put beat 8 hihat")
+        return chat
+
+    @staticmethod
+    def _notes(chat, pattern_name: str = "beat") -> dict[int, list[int]]:
+        steps = chat.seq.patterns[pattern_name].data
+        return {step: [n for n, _, _ in hits] for step, hits in steps.items() if hits}
+
+    def test_undo_keeps_drum_map_and_converts_hits(self, beat_chat):
+        beat_chat.handle("drummap hihat 44")
+        beat_chat.handle("undo")
+        assert DRUM_MAP["hihat"] == 44
+        assert self._notes(beat_chat) == {0: [36], 8: [44]}
+
+    def test_undo_and_redo_of_older_command_convert_hits(self, beat_chat):
+        beat_chat.handle("drummap hihat 44")
+        beat_chat.handle("undo")
+        beat_chat.handle("undo")
+        assert self._notes(beat_chat) == {0: [36]}
+        beat_chat.handle("redo")
+        assert self._notes(beat_chat) == {0: [36], 8: [44]}
+        beat_chat.handle("redo")
+        assert self._notes(beat_chat) == {0: [36], 8: [44]}
+
+    def test_undo_and_redo_convert_mutes_and_swing(self, beat_chat):
+        beat = beat_chat.seq.patterns["beat"]
+        beat.muted_notes.add(42)
+        beat.swing_notes[42] = 30
+        beat_chat.handle("drummap hihat 44")
+        for command in ("undo", "redo"):
+            beat_chat.handle(command)
+            beat = beat_chat.seq.patterns["beat"]
+            assert beat.muted_notes == {44}
+            assert beat.swing_notes == {44: 30}
+
+    def test_undo_keeps_swapped_sounds_apart(self, beat_chat):
+        for remap in ("kick 40", "hihat 36", "kick 42"):
+            beat_chat.handle(f"drummap {remap}")
+        for _ in range(3):
+            beat_chat.handle("undo")
+            assert self._notes(beat_chat) == {0: [42], 8: [36]}
+
+    def test_undo_after_reset_converts_to_gm_notes(self, beat_chat):
+        beat_chat.handle("drummap hihat 44")
+        beat_chat.handle("drummap reset")
+        beat_chat.handle("undo")
+        assert self._notes(beat_chat) == {0: [36], 8: [42]}
+
+    def test_undo_leaves_melodic_pattern_alone(self, beat_chat):
+        beat_chat.handle("new riff 16 0")
+        beat_chat.seq.patterns["riff"].set_step(0, 42)
+        beat_chat.handle("drummap hihat 44")
+        beat_chat.handle("undo")
+        assert self._notes(beat_chat, "riff") == {0: [42]}
+
+
 # ── Track-level params, reset and attack ───────────────────────────────────
 
 

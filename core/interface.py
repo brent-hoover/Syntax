@@ -214,7 +214,8 @@ class CommandInterface:
         self.seq._notify(self.seq.get_state())
 
     def _snapshot(self) -> dict:
-        return self.seq.get_state()
+        # get_state()["drum_map"] is keyed by note, which loses sounds that share one.
+        return {**self.seq.get_state(), "note_by_drum_name": dict(DRUM_MAP)}
 
     def _restore(self, snapshot: dict) -> None:
         self.seq.bpm = snapshot["bpm"]
@@ -225,6 +226,10 @@ class CommandInterface:
         self.seq.tracks.clear()
         for name, track_dict in snapshot.get("tracks", {}).items():
             self.seq.tracks[name] = Track.from_dict(track_dict)
+        # Undo does not restore the drum map, so hits must follow the current one.
+        note_moves = drum_note_moves(snapshot["note_by_drum_name"], DRUM_MAP)
+        for pat in self._drum_patterns():
+            pat.move_notes(note_moves)
 
     @staticmethod
     def _extract_params(commands: list[str]) -> list[str]:
@@ -1678,10 +1683,12 @@ class CommandInterface:
         self._move_drum_hits(note_moves)
 
     def _move_drum_hits(self, note_moves: dict[int, int]) -> None:
-        drum_patterns = [p for p in self.seq.patterns.values() if self._is_drum_pattern(p)]
-        moved_hits = sum(pat.move_notes(note_moves) for pat in drum_patterns)
+        moved_hits = sum(pat.move_notes(note_moves) for pat in self._drum_patterns())
         if moved_hits:
             self._emit(f"    Updated {moved_hits} hit(s) in drum patterns")
+
+    def _drum_patterns(self) -> list[Pattern]:
+        return [pat for pat in self.seq.patterns.values() if self._is_drum_pattern(pat)]
 
     def _is_drum_pattern(self, pat: Pattern) -> bool:
         """True for patterns on MIDI channel 9 or assigned to a drum-instrument track."""
