@@ -20,11 +20,14 @@ def _set_sample_rate():
 
 
 @pytest.fixture(autouse=True)
-def _restore_drum_map():
-    """Undo drum map edits: DRUM_MAP is module state shared by every test."""
-    yield
+def _isolate_drum_map():
+    """Start from GM defaults and undo edits: DRUM_MAP is shared by every test module."""
+    original_drum_map = dict(DRUM_MAP)
     DRUM_MAP.clear()
     DRUM_MAP.update(_GM_DRUM_DEFAULTS)
+    yield
+    DRUM_MAP.clear()
+    DRUM_MAP.update(original_drum_map)
 
 
 @pytest.fixture()
@@ -633,6 +636,12 @@ class TestDrumMapChanges:
         voice = DrumVoice(note=36, velocity=100, patch=chat.seq.tracks["drums"].patch)
         assert np.max(np.abs(voice.render(256))) > 0.01
 
+    def test_last_drum_map_entry_wins_when_kit_sounds_share_a_note(self, chat):
+        from audio.synths.drum import find_kit_sound
+
+        chat.handle("drummap kick 38")  # kick precedes snare in DRUM_MAP
+        assert find_kit_sound(38, chat.seq.tracks["drums"].patch) == "snare"
+
     def test_tap_routes_remapped_sound_to_drum_track(self, chat):
         chat.handle("drummap hihat 44")
         _, output = chat.handle("tap hihat")
@@ -668,6 +677,22 @@ class TestDrumTrackControls:
         chat.handle("@drums set volume 0.2")
         chat.handle("@drums reset")
         assert chat.seq.tracks["drums"].patch == {**DEFAULT_808_KIT, "volume": 1.0}
+
+    def test_reset_never_exposes_a_patch_without_the_kit(self, chat):
+        """The playback thread can snapshot track.patch at any point during a reset."""
+        track = chat.seq.tracks["drums"]
+        published: list[dict] = []
+
+        class RecordingTrack(type(track)):
+            def __setattr__(self, name, value):
+                if name == "patch":
+                    published.append(dict(value))
+                super().__setattr__(name, value)
+
+        track.__class__ = RecordingTrack
+        chat.handle("@drums reset")
+        assert published
+        assert all("kick" in patch for patch in published)
 
     def test_edits_after_reset_do_not_change_default_kit(self, chat):
         from audio.synths.drum import DEFAULT_808_KIT

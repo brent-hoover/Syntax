@@ -154,9 +154,11 @@ class SynthDispatcher:
         if result is None:
             return err
         track, voice_cls, params = result
-        track.patch = {k: p.default for k, p in params.items()}
+        default_patch = {k: p.default for k, p in params.items()}
         if track.instrument == "drum":
-            track.patch.update(copy.deepcopy(DEFAULT_808_KIT))
+            default_patch.update(copy.deepcopy(DEFAULT_808_KIT))
+        # Assigned once, complete: the playback thread may read track.patch at any time.
+        track.patch = default_patch
         self._seq._notify({"type": "ui", "synth_patch": track_name, "patch": dict(track.patch)})
         return [f"  ✓ '{track_name}' reset to defaults"]
 
