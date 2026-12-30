@@ -1,8 +1,11 @@
 """Tests for the UI test server startup in conftest."""
 
+import contextlib
 import os
+import signal
 import subprocess
 import sys
+import time
 from urllib.error import URLError
 from urllib.request import urlopen
 
@@ -67,6 +70,12 @@ async def crashing_app(scope, receive, send):
         os._exit(3)
 
 
+async def self_terminating_app(scope, receive, send):
+    """End the server on the first request, as an outside `kill` would."""
+    if scope["type"] == "http":
+        os.kill(os.getpid(), signal.SIGTERM)
+
+
 async def app_crashing_on_shutdown(scope, receive, send):
     """Start normally, then kill the server process when it is asked to stop."""
     await receive()
@@ -97,6 +106,18 @@ def test_server_that_exits_after_startup_fails_with_its_output(tmp_path):
         urlopen(url, timeout=5)
 
 
+def test_server_terminated_by_something_else_fails(tmp_path):
+    with (
+        pytest.raises(RuntimeError, match="exited with code"),
+        run_server("tests.test_conftest:self_terminating_app", tmp_path / "server.log") as url,
+    ):
+        with contextlib.suppress(URLError, ConnectionError):
+            urlopen(url, timeout=5)
+        # The connection can close before the exit status is available.
+        time.sleep(1)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows stops a process without notice")
 def test_server_that_fails_while_stopping_fails_with_its_output(tmp_path):
     with (
         pytest.raises(RuntimeError, match=r"exited with code 3(.|\n)*crashed on shutdown"),

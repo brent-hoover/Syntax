@@ -15,6 +15,9 @@ import pytest
 REPOSITORY_ROOT = Path(__file__).parent.parent
 SERVER_STARTUP_TIMEOUT_SECONDS = 30
 SERVER_SHUTDOWN_TIMEOUT_SECONDS = 5
+# How a healthy server ends after Popen.terminate(): Uvicorn shuts down on SIGTERM and then
+# ends with that signal. On Windows, Python ends the process at once with code 1.
+STOPPED_EXIT_CODE = 1 if sys.platform == "win32" else -signal.SIGTERM
 ANNOUNCED_URL = re.compile(r"Uvicorn running on (http://127\.0\.0\.1:\d+) ")
 
 
@@ -41,11 +44,11 @@ def run_server(application: str, output_path: Path) -> Generator[str]:
         )
     try:
         yield wait_for_server_url(process, output_path)
+        _raise_if_exited(process, output_path)
     finally:
         exit_code = _stop(process)
-    # Uvicorn shuts down on SIGTERM and then ends with that signal. Any other code means
-    # that the server had already failed by itself.
-    if exit_code != -signal.SIGTERM:
+    # The server can also fail just before or while it is being stopped.
+    if exit_code != STOPPED_EXIT_CODE:
         raise _exited_error(exit_code, output_path)
 
 
@@ -61,9 +64,7 @@ def wait_for_server_url(
     """
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
-        exit_code = process.poll()
-        if exit_code is not None:
-            raise _exited_error(exit_code, output_path)
+        _raise_if_exited(process, output_path)
         announced = ANNOUNCED_URL.search(output_path.read_text())
         if announced:
             return announced[1]
@@ -81,6 +82,12 @@ def _environment_without_uvicorn_settings() -> dict[str, str]:
         for name, value in os.environ.items()
         if not name.startswith("UVICORN_") and name != "WEB_CONCURRENCY"
     }
+
+
+def _raise_if_exited(process: subprocess.Popen[bytes], output_path: Path) -> None:
+    exit_code = process.poll()
+    if exit_code is not None:
+        raise _exited_error(exit_code, output_path)
 
 
 def _exited_error(exit_code: int, output_path: Path) -> RuntimeError:
