@@ -35,6 +35,18 @@ class NoteEvent:
     voice_class: type[Voice] | None = None  # the track's voice at fire time; None = unregistered
 
 
+def _snapshot_patch(patch: dict) -> dict:
+    """Copy a patch and its drum kit slots, so later edits cannot reach the note.
+
+    Not copy.deepcopy: that iterates the live dicts, and raises if a command on
+    another thread adds a param meanwhile. dict() copies each one in a single step.
+    """
+    return {
+        name: dict(value) if isinstance(value, dict) else value
+        for name, value in dict(patch).items()
+    }
+
+
 class _TrackVoiceBuilder:
     """Prepares one track's note events, in order, on a thread of its own."""
 
@@ -107,12 +119,13 @@ class AudioEngine:
     # ── Note events (called from sequencer thread) ────────────────────────
 
     def note_on(self, note: int, velocity: int, track_name: str, patch: dict | None = None) -> None:
-        """Push a note-on event with the current patch snapshot."""
+        """Push a note-on event with a snapshot of the patch as it is now."""
         if velocity <= 0:
             return
         with self._lock:
             voice_class = self._voice_factories.get(track_name)
-        self._enqueue(NoteEvent(note, velocity, track_name, patch, voice_class))
+        patch_snapshot = _snapshot_patch(patch) if patch else None
+        self._enqueue(NoteEvent(note, velocity, track_name, patch_snapshot, voice_class))
 
     def note_off(self, note: int, track_name: str) -> None:
         """Push a note-off event. Velocity 0 signals release."""

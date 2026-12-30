@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from audio.engine import MAX_VOICES, AudioEngine
+from audio.synths.drum import DrumVoice
 from audio.synths.sampler import SamplerVoice
 from audio.synths.sine import SineVoice
 from audio.synths.subtr import SubtractiveVoice
@@ -306,6 +307,14 @@ class TestVoiceBuilder:
         engine.stop()
 
     @staticmethod
+    def _wait_until(is_reached) -> None:
+        deadline = time.monotonic() + 1.0
+        while not is_reached():
+            if time.monotonic() > deadline:
+                pytest.fail("condition not reached within 1s")
+            time.sleep(0.001)
+
+    @staticmethod
     def _render_until(engine: AudioEngine, is_reached) -> None:
         """Run the callback until the condition holds, or fail after two seconds."""
         fake_buf = np.zeros((256, 2), dtype=np.float32)
@@ -351,12 +360,11 @@ class TestVoiceBuilder:
     def test_failed_build_is_logged_and_later_notes_play(self, engine, caplog):
         """A patch the voice rejects costs that note only, not the audio engine."""
         engine.register("test", SineVoice)
-        engine.register("broken", SamplerVoice)
-        engine.note_on(60, 100, "broken", patch={"pitch": "not-a-number"})
+        engine.note_on(60, 100, "test", patch={"attack": "not-a-number"})
         engine.note_on(62, 100, "test")
         self._render_until(engine, lambda: engine._voices)
         assert [voice.note for voice in engine._voices] == [62]
-        assert "track 'broken'" in caplog.text
+        assert "track 'test'" in caplog.text
 
     def test_slow_build_does_not_hold_up_other_tracks(self, engine):
         """While one track loads a sample, a note sounding on another can still end."""
@@ -395,12 +403,13 @@ class TestVoiceBuilder:
         engine.note_on(60, 100, "test")
         engine.note_on(62, 100, "test")
         assert build_started.wait(timeout=2.0)
+        builder = engine._voice_builders["test"]
         stopping = threading.Thread(target=engine.stop)
         stopping.start()
-        # Let stop() reach its wait on the build in progress before that build ends
-        stopping.join(timeout=0.05)
+        self._wait_until(lambda: builder._is_cancelled)
         may_finish_building.set()
         stopping.join(timeout=2.0)
+        assert not stopping.is_alive()
         assert built_notes == [60]
 
     def test_stop_cancels_every_track_before_waiting_on_any(self, engine):
@@ -425,15 +434,15 @@ class TestVoiceBuilder:
             engine.note_on(60, 100, track_name)
             engine.note_on(62, 100, track_name)
         both_builds_started.wait(timeout=2.0)
-        second_builder_thread = engine._voice_builders["second"]._thread
+        second_builder = engine._voice_builders["second"]
         stopping = threading.Thread(target=engine.stop)
         stopping.start()
-        # Let stop() reach its wait on the first track's build
-        stopping.join(timeout=0.05)
+        # The first build is still blocked here, so stop() cannot have joined it yet
+        self._wait_until(lambda: second_builder._is_cancelled)
         may_finish["second"].set()
-        second_builder_thread.join(timeout=0.2)
         may_finish["first"].set()
         stopping.join(timeout=2.0)
+        assert not stopping.is_alive()
         assert sorted(built) == [("first", 60), ("second", 60)]
 
     def test_queued_note_keeps_the_instrument_it_was_played_with(self, engine):
@@ -870,25 +879,49 @@ class TestFireNotesRouting:
 class TestNotePatchSnapshot:
     """Editing a kit after a note fires must not alter the note already sent."""
 
-    @staticmethod
-    def _drum_chat(ci) -> MagicMock:
-        audio = MagicMock()
-        ci.seq.audio = audio
-        ci.handle("mktrack drums audio")
-        ci.handle("instrument drums drum")
-        ci.handle("@drums kit kick volume 0.8")
-        return audio
+    @pytest.fixture()
+    def engine(self, sequencer):
+        """The sequencer's audio engine, with a drum kit on track 'drums'."""
+        engine = start_engine_without_device()
+        sequencer.seq.audio = engine
+        sequencer.handle("mktrack drums audio")
+        sequencer.handle("instrument drums drum")
+        sequencer.handle("@drums kit kick volume 0.8")
+        yield engine
+        engine.stop()
 
-    def test_fired_note_keeps_kit_slot_values(self, sequencer):
-        audio = self._drum_chat(sequencer)
+    @staticmethod
+    def _kick_volume(engine: AudioEngine) -> float:
+        render_pending_notes(engine)
+        [voice] = engine._voices
+        assert isinstance(voice, DrumVoice)
+        return voice._kit["kick"]["volume"]
+
+    def test_fired_note_keeps_kit_slot_values(self, sequencer, engine):
         pat = Pattern("beat")
         pat.track = "drums"
         sequencer.seq._fire_notes(pat, [(36, 100, 1)], now=0.0)
         sequencer.handle("@drums kit kick volume 0.1")
-        assert audio.note_on.call_args.kwargs["patch"]["kick"]["volume"] == 0.8
+        assert self._kick_volume(engine) == 0.8
 
-    def test_tapped_note_keeps_kit_slot_values(self, sequencer):
-        audio = self._drum_chat(sequencer)
+    def test_tapped_note_keeps_kit_slot_values(self, sequencer, engine):
         sequencer.handle("tap 36 100 drums")
         sequencer.handle("@drums kit kick volume 0.1")
-        assert audio.note_on.call_args.kwargs["patch"]["kick"]["volume"] == 0.8
+        assert self._kick_volume(engine) == 0.8
+
+    def test_kit_edit_while_a_note_fires_does_not_raise(self, sequencer, engine):
+        """An error here would end the playback thread."""
+        slot = sequencer.seq.tracks["drums"].patch["kick"]
+
+        class EditsSlotWhenCopied:
+            """Stands in for a kit edit arriving partway through the copy."""
+
+            def __deepcopy__(self, memo):
+                slot["added_param"] = 1.0
+                return self
+
+        slot["file"] = EditsSlotWhenCopied()
+        pat = Pattern("beat")
+        pat.track = "drums"
+        sequencer.seq._fire_notes(pat, [(36, 100, 1)], now=0.0)
+        assert self._kick_volume(engine) == 0.8

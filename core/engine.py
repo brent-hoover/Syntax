@@ -1,6 +1,5 @@
 """Sequencer engine — MIDI playback and timing."""
 
-import copy
 import json
 import logging
 import threading
@@ -89,7 +88,7 @@ class Sequencer:
                     self.active_notes.append((note, pat.channel, off_time))
 
             if audio is not None and audio_track is not None:
-                audio.note_on(note, vel, audio_track.name, patch=copy.deepcopy(audio_track.patch))
+                audio.note_on(note, vel, audio_track.name, patch=dict(audio_track.patch))
                 with self._notes_lock:
                     self.audio_active_notes.append((note, audio_track.name, off_time))
 
