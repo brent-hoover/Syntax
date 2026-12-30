@@ -9,6 +9,7 @@ import numpy as np
 from audio.envelope import LinearAdsr
 from audio.filters import Biquad, lowpass_coefficients
 from audio.params import Param
+from audio.sample_grid import GRID_SAMPLES, split_at_grid
 from audio.voice import Voice
 
 # Range of the filter's cutoff in Hz, however far the envelope opens it
@@ -53,7 +54,8 @@ class SubtractiveVoice(Voice):
         # Detune: shift frequency by cents
         detune_cents = float(self.p("detune"))
         self._freq = self.midi_to_hz(note) * (2.0 ** (detune_cents / 1200.0))
-        self._phase = 0.0
+        self._grid_phase = 0.0  # phase at the last grid point
+        self._sample_idx = 0
         self._phase_inc = 2.0 * math.pi * self._freq / self.SAMPLE_RATE
 
         sr = self.SAMPLE_RATE
@@ -84,10 +86,8 @@ class SubtractiveVoice(Voice):
 
     def _generate_osc(self, frames: int) -> np.ndarray:
         """Generate `frames` samples of the selected waveform as float32."""
-        # Phase array: start from current phase, increment per sample
-        phases = self._phase + self._phase_inc * np.arange(frames, dtype=np.float64)
         # Wrap phase to [0, 2π)
-        phases_wrapped = phases % (2.0 * math.pi)
+        phases_wrapped = self._advance_phase(frames) % (2.0 * math.pi)
 
         wave = str(self.p("wave"))
         if wave == "sine":
@@ -102,9 +102,24 @@ class SubtractiveVoice(Voice):
             norm = phases_wrapped / (2.0 * math.pi)  # [0, 1)
             out = 2.0 * norm - 1.0
 
-        # Advance phase for next call
-        self._phase = (self._phase + self._phase_inc * frames) % (2.0 * math.pi)
         return out.astype(np.float32)
+
+    def _advance_phase(self, frames: int) -> np.ndarray:
+        """Return the phase of each sample, counted from the last grid point.
+
+        Counted from the start of the block instead, rounding would depend on the block
+        sizes, and it decides the side where a saw or square jumps exactly on a sample.
+        """
+        phases = np.empty(frames)
+        for start, stop in split_at_grid(self._sample_idx, frames):
+            offset = (self._sample_idx + start) % GRID_SAMPLES
+            steps = np.arange(offset, offset + stop - start)
+            phases[start:stop] = self._grid_phase + self._phase_inc * steps
+            if offset + stop - start == GRID_SAMPLES:
+                grid_step = self._phase_inc * GRID_SAMPLES
+                self._grid_phase = (self._grid_phase + grid_step) % (2.0 * math.pi)
+        self._sample_idx += frames
+        return phases
 
     # ── Render ────────────────────────────────────────────────────────────
 

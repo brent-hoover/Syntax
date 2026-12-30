@@ -14,6 +14,7 @@ import numpy as np
 
 from audio.filters import OnePoleLowpass
 from audio.params import Param
+from audio.sample_grid import GRID_SAMPLES, split_at_grid
 from audio.voice import Voice
 
 # Named material presets for the `material` semantic param.
@@ -178,6 +179,7 @@ class PluckVoice(Voice):
 
         # Track total samples for auto-deactivation
         self._total_samples = 0
+        self._peak = 0.0  # since the last grid point
         # Decay time: depends on damping and frequency
         # Rough estimate: lower damping = longer ring
         base_decay = 3.0 / (0.01 + damping)
@@ -204,16 +206,29 @@ class PluckVoice(Voice):
             sample = sample * (1.0 - self._body * 0.5) + resonance * self._body * 0.5
         out = (sample * self._vol * self._render_release_gain(frames)).astype(np.float32)
 
-        # Auto-deactivate when energy drops below threshold
-        self._total_samples += frames
-        if self._total_samples > self._max_samples:
-            self.active = False
-        elif not self._release_started:
-            peak = float(np.max(np.abs(out)))
-            if self._total_samples > self.SAMPLE_RATE * 0.1 and peak < 0.0001:
-                self.active = False
-
+        self._stop_when_spent(out)
         return np.stack([out, out], axis=1)
+
+    def _stop_when_spent(self, out: np.ndarray) -> None:
+        """End the voice, silencing the rest of `out`, once its time or energy is used up.
+
+        Checked at grid points only: in a very short block, a ringing string can look
+        silent just because it crosses zero.
+        """
+        position = self._total_samples
+        self._total_samples += len(out)
+        for start, stop in split_at_grid(position, len(out)):
+            self._peak = max(self._peak, float(np.max(np.abs(out[start:stop]))))
+            elapsed = position + stop
+            if elapsed % GRID_SAMPLES != 0:
+                return
+            has_rung = elapsed > self.SAMPLE_RATE * 0.1
+            is_quiet = not self._release_started and has_rung and self._peak < 0.0001
+            self._peak = 0.0
+            if is_quiet or elapsed > self._max_samples:
+                self.active = False
+                out[stop:] = 0.0
+                return
 
     def _render_string(self, frames: int) -> np.ndarray:
         """Karplus-Strong: read the delay line, writing back each sample averaged and damped.

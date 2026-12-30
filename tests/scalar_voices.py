@@ -108,10 +108,9 @@ def scalar_sine(voice: SineVoice) -> Iterator[tuple[float, float]]:
 
 
 def scalar_subtractive(voice: SubtractiveVoice) -> Iterator[tuple[float, float]]:
-    """Not for notes whose cycle is a whole number of samples, such as 69 with a saw.
+    """Not for notes where the wave jumps exactly on a sample, such as 69 with a saw.
 
-    There the wave jumps exactly on a sample, and rounding in the voice's per-block phase
-    decides the side. That has always depended on the block sizes.
+    There, rounding decides the side, and the voice adds up its phase differently.
     """
     amp_envelope = ScalarEnvelope(voice).with_release(voice)
     filter_envelope = ScalarEnvelope(voice, "f_attack", "f_decay", "f_sustain")

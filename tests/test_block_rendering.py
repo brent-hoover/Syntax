@@ -57,7 +57,7 @@ def take_block(reference: Iterator, frames: int) -> tuple[np.ndarray, bool]:
 VOICE_CASES: list[tuple[type[Voice], Callable, int, dict]] = [
     (SineVoice, scalar.scalar_sine, 69, {}),
     (SineVoice, scalar.scalar_sine, 100, {**FAST_ENVELOPE, "sustain": 0.3, "volume": 0.5}),
-    (SubtractiveVoice, scalar.scalar_subtractive, 45, {}),
+    (SubtractiveVoice, scalar.scalar_subtractive, 44, {}),
     (SubtractiveVoice, scalar.scalar_subtractive, 60, {**FAST_ENVELOPE, "wave": "square"}),
     (SubtractiveVoice, scalar.scalar_subtractive, 72, {"wave": "tri", "env_amt": 0.0}),
     (
@@ -257,3 +257,61 @@ def assert_engine_matches_its_scalar_version(slot, note):
         assert engine.is_done == has_ended
         if has_ended:
             return
+
+
+# A note can start in the middle of an audio block, so a voice may get any block length
+SPLIT_CASES = [
+    # At 69 the jumps of the wave fall exactly on samples, where rounding picks the side
+    *[(SubtractiveVoice, note, {"wave": wave}) for note in (45, 69) for wave in ("saw", "square")],
+    (SubtractiveVoice, 57, {"wave": "tri", "resonance": 0.9}),
+    (SineVoice, 69, {}),
+    (FMVoice, 60, {"feedback": 0.8}),
+    (WavetableVoice, 60, {"detune": 20.0, "sweep": 0.5}),
+    # The first rings through, the second falls silent and ends while it is held
+    (PluckVoice, 50, {"body": 0.3}),
+    (PluckVoice, 108, {"damping": 0.05}),
+    (SamplerVoice, 67, {"file": SAMPLE_FILE}),
+    (SamplerVoice, 67, {"file": SAMPLE_FILE, "loop": "on", "start": 0.5, "end": 0.55}),
+    (SlicerVoice, 37, {"file": SAMPLE_FILE, "slices": 4.0, "pitch": 5.0}),
+    (SlicerVoice, 37, {"file": SAMPLE_FILE, "slices": 4.0, "pitch": -7.0, "reverse": "on"}),
+]
+SAMPLES_BEFORE_RELEASE = 256 * 40
+
+
+@pytest.mark.parametrize("block_sizes", [[1], [3, 253], [100, 156], [512], BLOCK_SIZES])
+@pytest.mark.parametrize(("voice_class", "note", "patch"), SPLIT_CASES)
+def test_sound_does_not_depend_on_block_sizes(voice_class, note, patch, block_sizes):
+    np.random.seed(1)
+    voice = voice_class(note, 100, patch)
+    same_voice = copy.deepcopy(voice)
+
+    np.random.seed(2)
+    in_even_blocks = render_to_end(voice, [256])
+    np.random.seed(2)
+    in_split_blocks = render_to_end(same_voice, block_sizes)
+
+    length = max(len(in_even_blocks), len(in_split_blocks))
+    np.testing.assert_allclose(
+        padded(in_split_blocks, length), padded(in_even_blocks, length), rtol=0, atol=TOLERANCE
+    )
+
+
+def render_to_end(voice: Voice, block_sizes: list[int]) -> np.ndarray:
+    """Render until the voice ends, releasing it after SAMPLES_BEFORE_RELEASE samples."""
+    blocks = []
+    rendered_samples = 0
+    for block_size in itertools.cycle(block_sizes):
+        if voice.is_done:
+            return np.concatenate(blocks)
+        assert rendered_samples < 20 * SAMPLES_BEFORE_RELEASE, "the voice never ended"
+        until_release = SAMPLES_BEFORE_RELEASE - rendered_samples
+        if until_release == 0:
+            voice.release()
+        frames = min(block_size, until_release) if until_release > 0 else block_size
+        blocks.append(voice.render(frames))
+        rendered_samples += frames
+    raise AssertionError("cycle() does not end")
+
+
+def padded(block: np.ndarray, length: int) -> np.ndarray:
+    return np.pad(block, [(0, length - len(block)), (0, 0)])

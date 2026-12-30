@@ -118,7 +118,7 @@ def lowpass_coefficients(
     """
     # Map resonance [0, 0.99] → Q [0.5, 10]
     q = 0.5 + resonance * 9.5
-    w0 = 2.0 * math.pi * np.clip(cutoff, 20.0, sample_rate * 0.499) / sample_rate
+    w0 = 2.0 * math.pi * np.fmax(20.0, np.fmin(sample_rate * 0.499, cutoff)) / sample_rate
     alpha = np.sin(w0) / (2.0 * q)
     cos_w0 = np.cos(w0)
     a0 = 1.0 + alpha
