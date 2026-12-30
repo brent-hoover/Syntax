@@ -167,7 +167,27 @@ Scenario Outline: Drum names stay correct
     | drummap reset                                   | 36   | kick  |
 ```
 Expected to fail today: the `drummap reset` row (suspected bug above).
-On hold: undo after `drummap` (§10). Today `_restore` ignores the drum map (`core/interface.py:198`; `kxcd`).
+
+```gherkin
+Scenario: Undo keeps drum hits on the current drum map          # fails today (kxcd)
+  Given "new drums 16 9" and "put drums 1 kick" were run
+  And "put drums 5 snare" and then "drummap kick 40" were run
+  When I run "undo"
+  # The restored snapshot is older than the drummap change, so the kick must be remapped.
+  Then step 5 of "drums" is empty
+  And the grid shows the step 1 hit on the row for note 40, labeled "kick"
+
+Scenario Outline: Undo of a synth edit updates the rack view    # fails today (kxcd)
+  Given a track "lead" with the "subtr" instrument, and the rack view shows its cutoff
+  And I set up <route>, and then changed BPM from 120 to 140
+  When I run the edit, and the rack view shows cutoff 500
+  And I run "undo"
+  Then the rack view shows the cutoff from before the edit
+  And BPM is still 140, so "undo" reverted only the synth edit
+  Examples: "@lead set cutoff 500" | "set cutoff 500" after "synth lead" | "set cutoff 500" after "select lead"
+```
+The three routes are separate code paths that return before the undo snapshot
+(`_handle_locked`).
 
 ### 5.2 Command input and WebSocket lifecycle
 
@@ -266,12 +286,15 @@ Round trips — every path must keep every session field (`wgq1`):
 ```gherkin
 Scenario: Save then Load through the UI restores the saved session
   Given a session with patterns, tracks, an arrangement, song mode on,
-    key "D dorian", snap on, and a non-default octave
+    key "D dorian", snap on, a non-default octave, and project macro "fill"
+  And a global macro "build"
   When I click Save
   And I change every one of those values
+  And I change the commands of "fill" and add a project macro "extra"
   And I load the downloaded file with Load
   Then every session field equals the value at Save time
-  # On hold (§10): what happens to a project macro that was added after Save
+  And "fill" has its commands from Save time, and "extra" does not exist
+  And "build" is still available as a global macro
 
 Scenario: Undo removes only the last note added to a step       # L1, fails today (kxcd)
   Given an empty drum pattern "drums"
@@ -398,11 +421,11 @@ covers these manually. Automate one happy path per control; keep the rest manual
 | Issue | Risk area | Covered by | Layer |
 |---|---|---|---|
 | wgq1 | Session save/load, all paths; one `drum_map` shape; session writes under the lock | §5.4 round-trip table and scenarios; Frank's L1 scenarios | L1, L2, L3 |
-| kxcd | Undo/redo completeness | Frank's design + §5.1 undo-key scenario + §5.4 undo-note scenario | L1, L3 |
+| kxcd | Undo/redo completeness | Frank's design + §5.1 undo scenarios (key, drum map, synth) + §5.4 undo-note scenario | L1, L3 |
 | 4ar7 | MIDI output / playback loop | H4 + §5.5 MIDI-port scenario (L1) + playhead scenarios (L3) | L1, L3 |
 | g6c0 | Missing/bad args | Parametrized L1 test over all registered commands + §5.2 usage scenario | L1, L3 |
 | 60qm | Private access; events still reach UI | §5.3 listener-only scenario | L2, L3 |
-| n2ek | DRUM_MAP global state | §5.1 drum-name outline (load, drummap edit, drummap reset); undo is on hold (§10) | L1, L3 |
+| n2ek | DRUM_MAP global state | §5.1 drum-name outline (load, drummap edit, drummap reset) + undo scenario | L1, L3 |
 | y2zm | Startup/shutdown autosave | H2 + restart scenario: restart restores last session; shutdown autosaves to the configured path; tests never touch the repo `.autosave.json` or `settings.json` | L2 |
 | kc76 | Dispatch + mode routing | §5.6, run before and after the split | L1, L3 |
 | r5d5 | Coverage measures core/ and audio/ | Check: the coverage report lists `core/` and `audio/` | tooling |
@@ -439,7 +462,9 @@ with a note.
 4. `kc76`: §5.6 must be green before and after the split.
 5. `gq7h`: the §8 loop, state display (§5.1) first.
 
-## 10. Owner decisions (2026-12-14)
+## 10. Owner decisions
+
+Decided 2026-12-14:
 
 1. Vendor a pinned Alpine.js: yes (`z9vm`).
 2. Add a random-order plugin: yes (`p1nh`).
@@ -447,8 +472,8 @@ with a note.
 4. The UI shows key, snap, and synth context: yes (§5.1, §5.6, `r07p`).
 5. Remembered bugs: mostly the UI not showing the current state correctly. §5.1 goes first.
 
-On hold until the owner decides the `wgq1`/`kxcd` design points (Frank is asking). Do not
-write expected results for these yet:
-- Undo after `drummap`.
-- Project macros on load: replace or merge.
-- Undo of synth edits.
+Decided 2026-12-16 (`wgq1`, `kxcd`; received through Frank):
+
+6. Undo after `drummap`: restored drum hits use the current drum map. Undo does not change the drum map.
+7. Load removes the old project macros. Global macros stay.
+8. Undo covers synth edits.
