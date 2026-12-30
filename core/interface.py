@@ -30,7 +30,7 @@ from core.helpers import (
     parse_note_list,
 )
 from core.midi_output import MidiOutput
-from core.pattern import Pattern, drum_note_moves
+from core.pattern import Pattern, drop_silent_sharers, drum_note_moves
 from core.synth_dispatch import SynthDispatcher
 from core.theory import (
     available_scales,
@@ -227,9 +227,7 @@ class CommandInterface:
         for name, track_dict in snapshot.get("tracks", {}).items():
             self.seq.tracks[name] = Track.from_dict(track_dict)
         # Undo does not restore the drum map, so hits must follow the current one.
-        note_moves = drum_note_moves(snapshot["note_by_drum_name"], DRUM_MAP)
-        for pat in self._drum_patterns():
-            pat.move_notes(note_moves)
+        self._move_drum_hits(snapshot["note_by_drum_name"], leftover_moves={})
 
     @staticmethod
     def _extract_params(commands: list[str]) -> list[str]:
@@ -1651,7 +1649,7 @@ class CommandInterface:
             DRUM_MAP.clear()
             DRUM_MAP.update(_GM_DRUM_DEFAULTS)
             self._emit("  ✓ Drum map reset to GM defaults")
-            self._move_drum_hits(drum_note_moves(old_map, DRUM_MAP))
+            self._report_moved_hits(self._move_drum_hits(old_map, leftover_moves={}))
             return
         if len(parts) == 1:
             name = parts[0].lower()
@@ -1675,25 +1673,35 @@ class CommandInterface:
             return
         old_map = dict(DRUM_MAP)
         DRUM_MAP[name] = new_note
-        note_moves = drum_note_moves(old_map, DRUM_MAP)
+        leftover_moves = {}
         gm_note = _GM_DRUM_DEFAULTS.get(name)
         if gm_note is not None and gm_note != new_note and gm_note not in old_map.values():
-            note_moves[gm_note] = new_note
+            leftover_moves[gm_note] = new_note
         self._emit(f"  ✓ {name} → {new_note} ({self._note_name(new_note)})")
-        self._move_drum_hits(note_moves)
+        self._report_moved_hits(self._move_drum_hits(old_map, leftover_moves))
 
-    def _move_drum_hits(self, note_moves: dict[int, int]) -> None:
-        moved_hits = sum(pat.move_notes(note_moves) for pat in self._drum_patterns())
+    def _report_moved_hits(self, moved_hits: int) -> None:
         if moved_hits:
             self._emit(f"    Updated {moved_hits} hit(s) in drum patterns")
 
-    def _drum_patterns(self) -> list[Pattern]:
-        return [pat for pat in self.seq.patterns.values() if self._is_drum_pattern(pat)]
+    def _move_drum_hits(self, old_map: dict[str, int], leftover_moves: dict[int, int]) -> int:
+        """Move hits written under `old_map` to the current drum map; return the hit count.
 
-    def _is_drum_pattern(self, pat: Pattern) -> bool:
-        """True for patterns on MIDI channel 9 or assigned to a drum-instrument track."""
+        `leftover_moves` adds moves for notes that no sound in `old_map` uses.
+        """
+        moved_hits = 0
+        for pat in self.seq.patterns.values():
+            kit = self._drum_kit(pat)
+            if kit is None and pat.channel != 9:
+                continue
+            owners = old_map if kit is None else drop_silent_sharers(old_map, kit)
+            moved_hits += pat.move_notes(leftover_moves | drum_note_moves(owners, DRUM_MAP))
+        return moved_hits
+
+    def _drum_kit(self, pat: Pattern) -> dict | None:
+        """Return the kit that plays `pat`, or None if its track is not a drum track."""
         track = self.seq.tracks.get(pat.track) if pat.track else None
-        return pat.channel == 9 or (track is not None and track.instrument == "drum")
+        return track.patch if track is not None and track.instrument == "drum" else None
 
     @command("describe", "other", "show compact song overview")
     def cmd_describe(self, args: str) -> None:

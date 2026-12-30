@@ -100,6 +100,16 @@ def drum_note_moves(old_map: dict[str, int], new_map: dict[str, int]) -> dict[in
     }
 
 
+def drop_silent_sharers(drum_map: dict[str, int], kit: dict) -> dict[str, int]:
+    """Return `drum_map` without names that share a kit sound's note but have no kit slot."""
+    kit_notes = {note for name, note in drum_map.items() if isinstance(kit.get(name), dict)}
+    return {
+        name: note
+        for name, note in drum_map.items()
+        if note not in kit_notes or isinstance(kit.get(name), dict)
+    }
+
+
 def remap_drum_notes(patterns: dict) -> None:
     """Remap notes in ch9 patterns where GM defaults differ from current DRUM_MAP."""
     for pat in patterns.values():

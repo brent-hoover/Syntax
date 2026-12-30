@@ -762,6 +762,27 @@ class TestDrumMapMovesHits:
         chat.handle("drummap reset")
         assert self._notes(beat)[8] == [42]
 
+    @pytest.mark.parametrize(
+        ("remaps", "expected_kick"),
+        [(["kick 40", "ride 40", "reset"], 36), (["ride 36", "kick 40"], 40)],
+    )
+    def test_name_without_kit_slot_does_not_claim_kit_hits(self, chat, remaps, expected_kick):
+        """The 808 kit has no 'ride', so a shared note plays the kick and belongs to it."""
+        chat.handle("new beat 16 0")
+        chat.handle("assign beat drums")
+        chat.handle("put beat 0 kick")
+        for remap in remaps:
+            chat.handle(f"drummap {remap}")
+        assert self._notes(chat.seq.patterns["beat"]) == {0: [expected_kick]}
+
+    def test_every_name_can_claim_hits_without_a_kit(self, chat):
+        """A MIDI pattern has no kit to consult: an external synth may play 'ride'."""
+        chat.handle("new beat 16 9")
+        chat.handle("put beat 0 kick")
+        chat.handle("drummap ride 36")
+        chat.handle("drummap kick 40")
+        assert self._notes(chat.seq.patterns["beat"]) == {0: [36]}
+
     @pytest.mark.parametrize("note", ["128", "20000", "C-5", "C20"])
     def test_note_outside_midi_range_is_rejected(self, chat, beat, note):
         drum_map_before = dict(DRUM_MAP)
@@ -833,6 +854,17 @@ class TestUndoAfterDrummap:
         for _ in range(3):
             beat_chat.handle("undo")
             assert self._notes(beat_chat) == {0: [42], 8: [36]}
+
+    def test_undo_gives_shared_note_to_the_sound_in_the_kit(self, chat):
+        chat.handle("new beat 16 0")
+        chat.handle("assign beat drums")
+        chat.handle("drummap ride 36")
+        chat.handle("put beat 0 kick")
+        chat.handle("drummap ride 51")
+        chat.handle("drummap kick 40")
+        for _ in range(2):
+            chat.handle("undo")
+            assert self._notes(chat) == {0: [40]}
 
     def test_undo_after_reset_converts_to_gm_notes(self, beat_chat):
         beat_chat.handle("drummap hihat 44")
