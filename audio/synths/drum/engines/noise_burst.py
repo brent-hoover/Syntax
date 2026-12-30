@@ -5,10 +5,9 @@ Used by: hand clap (multiple bursts with gaps), maracas (single short burst).
 
 from __future__ import annotations
 
-import math
-
 import numpy as np
 
+from audio.filters import OnePoleHighpass
 from audio.synths.drum.engines import DrumEngine
 
 
@@ -34,39 +33,12 @@ class NoiseBurstEngine(DrumEngine):
             self._burst_mask[pos : pos + self._burst_len] = 1.0
             pos += self._burst_len + self._burst_gap_samples
 
-        # High-pass filter (one-pole)
-        hp_freq = self.p("hp_freq", 1000.0)
-        rc = 1.0 / (2.0 * math.pi * hp_freq)
-        dt = 1.0 / sr
-        self._hp_alpha = rc / (rc + dt)
-        self._hp_prev_in = 0.0
-        self._hp_prev_out = 0.0
-
-        self._sample_idx = 0
+        self._highpass = OnePoleHighpass(self.p("hp_freq", 1000.0), sr)
 
     def render(self, frames: int) -> np.ndarray:
-        out = np.empty(frames, dtype=np.float32)
-
-        for i in range(frames):
-            idx = self._sample_idx
-
-            if idx >= self._decay_samples:
-                out[i] = 0.0
-                self._done = True
-                out[i + 1 :] = 0.0
-                break
-
-            t = idx / self._decay_samples
-            env = max(0.0, 1.0 - t) ** 2
-
-            gate = self._burst_mask[idx] if idx < len(self._burst_mask) else 0.0
-
-            raw = (np.random.random() * 2.0 - 1.0) * gate
-            hp_out = self._hp_alpha * (self._hp_prev_out + raw - self._hp_prev_in)
-            self._hp_prev_in = raw
-            self._hp_prev_out = hp_out
-
-            out[i] = hp_out * env * self.amplitude
-            self._sample_idx += 1
-
-        return out.astype(np.float32)
+        indices, remaining = self._advance_decay(frames)
+        noise = np.random.random(len(indices)) * 2.0 - 1.0
+        gate = np.zeros(len(indices))
+        in_burst_region = np.count_nonzero(indices < len(self._burst_mask))
+        gate[:in_burst_region] = self._burst_mask[indices[:in_burst_region]]
+        return self._to_block(self._highpass.process(noise * gate) * remaining**2, frames)
