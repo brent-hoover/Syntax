@@ -67,6 +67,24 @@ class Biquad:
         return np.array(filtered)
 
 
+class OnePoleLowpass:
+    """First-order filter that moves a fixed fraction of the way to each new sample."""
+
+    def __init__(self, smoothing: float) -> None:
+        self._smoothing = smoothing
+        self._state = 0.0
+
+    def process(self, samples: np.ndarray) -> np.ndarray:
+        """Filter a block and return it as float64."""
+        state, smoothing = self._state, self._smoothing
+        filtered = []
+        for sample in samples.tolist():
+            state += smoothing * (sample - state)
+            filtered.append(state)
+        self._state = state
+        return np.array(filtered)
+
+
 def lowpass_coefficients(
     cutoff: np.ndarray, resonance: float, sample_rate: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
