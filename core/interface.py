@@ -1929,6 +1929,8 @@ class CommandInterface:
         self._rack_track = None
         self._rack_sound = None
         self._macros = {n: m for n, m in self._macros.items() if m.scope == "global"}
+        self.seq._notify({"type": "mode", "mode": self._mode})
+        self.seq._notify({"type": "rack_focus", "track": None, "sound": None})
         self._emit("  ✓ Reset — all patterns, tracks, history, and project macros cleared")
 
     @command("clip", "arranger", "edit clip property", usage="clip <track> <bar> <prop> <value>")

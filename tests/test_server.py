@@ -168,3 +168,47 @@ class TestWebSocket:
             msg = json.loads(ws.receive_text())
             assert "built-in" in msg["text"]
             assert "play" not in chat._macros or chat._macros["play"].commands != ["stop"]
+
+
+@pytest.fixture
+def empty_session():
+    """Start in pattern view with no tracks, synth context, or rack focus."""
+    _empty_session()
+    yield
+    _empty_session()
+
+
+def _empty_session():
+    # Synth context and rack focus re-route `reset`, so they are left first.
+    for command_line in ("exit", "view pattern", "reset"):
+        chat.handle(command_line)
+
+
+@pytest.fixture
+def sequencer_events():
+    """Collect the events that the server broadcasts to open tabs."""
+    events: list[dict] = []
+    chat.seq.add_listener(events.append)
+    yield events
+    chat.seq.remove_listener(events.append)
+
+
+@pytest.mark.usefixtures("empty_session")
+class TestResetEvents:
+    def test_reset_announces_pattern_view(self, sequencer_events):
+        chat.handle("view rack")
+        sequencer_events.clear()
+
+        chat.handle("reset")
+
+        assert {"type": "mode", "mode": "pattern"} in sequencer_events
+
+    def test_reset_announces_cleared_rack_focus(self, sequencer_events):
+        chat.handle("mktrack lead")
+        chat.handle("select lead")
+        chat.handle("view pattern")
+        sequencer_events.clear()
+
+        chat.handle("reset")
+
+        assert {"type": "rack_focus", "track": None, "sound": None} in sequencer_events

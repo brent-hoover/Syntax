@@ -5,6 +5,7 @@ Run with: uv run pytest tests/test_ui.py --headed  (to see the browser)
 
 import re
 
+import pytest
 from playwright.sync_api import expect
 
 
@@ -15,6 +16,44 @@ def send_command(page, cmd):
     input_el.press("Enter")
     # Wait for WebSocket state update to propagate
     page.wait_for_timeout(500)
+
+
+def wait_until_connected(page):
+    """Wait until the page has an open WebSocket, so commands are not dropped."""
+    page.wait_for_function("Alpine.$data(document.querySelector('main')).ws?.readyState === 1")
+
+
+def run_command(page, command_line, expected_output):
+    """Submit a command and wait for the output line that this command adds to the log."""
+    matching_lines = page.locator(".log-container").first.locator(
+        ".log-entry", has_text=expected_output
+    )
+    lines_before = matching_lines.count()
+    command_input = page.locator("input[placeholder='direct command...']")
+    command_input.fill(command_line)
+    command_input.press("Enter")
+    expect(matching_lines).to_have_count(lines_before + 1)
+
+
+@pytest.fixture
+def fresh_page(server, page):
+    """Open the UI on an empty session in pattern view.
+
+    The server is shared by all UI tests, so the session is also emptied afterwards:
+    a leftover view or synth context changes what `reset` does in the next test.
+    """
+    page.goto(server)
+    wait_until_connected(page)
+    empty_session(page)
+    yield page
+    empty_session(page)
+
+
+def empty_session(page):
+    """Leave synth context and rack view first, because both re-route `reset`."""
+    run_command(page, "exit", "synth mode")
+    run_command(page, "view pattern", "View → pattern")
+    run_command(page, "reset", "Reset —")
 
 
 class TestMuteDoesNotHidePatterns:
@@ -177,3 +216,29 @@ class TestCommandUI:
         # Output should appear in the log container
         log = page.locator(".log-container").first
         expect(log).to_contain_text("Created")
+
+
+class TestResetView:
+    def test_reset_returns_ui_to_pattern_view(self, fresh_page):
+        run_command(fresh_page, "new drums 16 9", "Created pattern 'drums'")
+        run_command(fresh_page, "view rack", "View → rack")
+        expect(fresh_page.locator(".rack-view")).to_be_visible()
+
+        run_command(fresh_page, "reset", "Reset —")
+
+        expect(fresh_page.locator(".split-container")).to_be_visible()
+        expect(fresh_page.locator(".rack-view")).to_be_hidden()
+        expect(fresh_page.locator(".pattern-list-item")).to_have_count(0)
+
+    def test_reset_clears_rack_focus(self, fresh_page):
+        run_command(fresh_page, "mktrack lead", "'lead'")
+        run_command(fresh_page, "select lead", "Rack focus → lead")
+        expect(fresh_page.locator(".rack-track-row.selected")).to_contain_text("lead")
+        run_command(fresh_page, "view pattern", "View → pattern")
+
+        run_command(fresh_page, "reset", "Reset —")
+        run_command(fresh_page, "mktrack lead", "'lead'")
+        run_command(fresh_page, "view rack", "View → rack")
+
+        expect(fresh_page.locator(".rack-track-row")).to_have_count(1)
+        expect(fresh_page.locator(".rack-track-row.selected")).to_have_count(0)
