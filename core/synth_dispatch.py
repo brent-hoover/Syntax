@@ -21,7 +21,8 @@ logger = logging.getLogger(__name__)
 PRESETS_DIR = Path(__file__).parent.parent / "presets"
 
 # One filename component: no separators, and no leading dot, which rules out "..".
-_PRESET_NAME = re.compile(r"[\w-][\w.-]*")
+# 60 characters of up to 4 UTF-8 bytes, plus ".json", stay below the usual 255-byte limit.
+_PRESET_NAME = re.compile(r"[\w-][\w.-]{0,59}")
 
 
 class SynthDispatcher:
@@ -190,14 +191,14 @@ class SynthDispatcher:
                 return [f"  No presets for {synth_name}"]
             return [f"  {synth_name} presets: {', '.join(f.stem for f in files)}"]
 
-        if len(args) < 2:
-            return [f"  Usage: @{track_name} preset {sub} <name>"]
+        if len(args) != 2:
+            return [f"  Usage: @{track_name} preset {sub} <name> (one word)"]
         preset_name = args[1]
         preset_path = _preset_path(preset_dir, preset_name)
         if preset_path is None:
             return [
                 f"  Invalid preset name '{preset_name}'. "
-                "Use letters, digits, '_', '-' and '.', not starting with '.'"
+                "Use up to 60 letters, digits, '_', '-' and '.', not starting with '.'"
             ]
 
         if sub == "save":

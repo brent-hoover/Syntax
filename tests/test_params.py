@@ -205,3 +205,23 @@ class TestPresetNames:
         _, output = bass.handle(f"@bass preset load {name}")
         assert "Loaded" in "\n".join(output)
         assert bass.seq.tracks["bass"].patch["attack"] == pytest.approx(0.5)
+
+    @pytest.mark.parametrize("action", ["save", "load"])
+    def test_name_with_a_space_is_rejected(self, bass, presets_dir, action):
+        """Using only the first word would overwrite or load a different preset."""
+        warm = presets_dir / "sine" / "warm.json"
+        warm.write_text('{"attack": 0.1}')
+        _, output = bass.handle(f"@bass preset {action} warm keys")
+        assert "Usage" in "\n".join(output)
+        assert json.loads(warm.read_text()) == {"attack": 0.1}
+        assert bass.seq.tracks["bass"].patch["attack"] == pytest.approx(0.5)
+
+    @pytest.mark.parametrize("name", ["a" * 251, "\U00020000" * 61])
+    def test_name_too_long_for_the_filesystem_is_rejected(self, bass, name):
+        _, output = bass.handle(f"@bass preset save {name}")
+        assert "Invalid preset name" in "\n".join(output)
+
+    @pytest.mark.parametrize("name", ["a" * 60, "\U00020000" * 60])
+    def test_longest_name_can_be_saved(self, bass, name):
+        _, output = bass.handle(f"@bass preset save {name}")
+        assert "Saved" in "\n".join(output)
