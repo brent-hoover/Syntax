@@ -248,6 +248,15 @@ class TestViewStateOnConnect:
         chat.handle("delete bass")
         assert _view_sent_to_new_connection()["selected_pattern"] == "drums"
 
+    def test_replacement_selection_is_announced(self, sequencer_events):
+        chat.handle("new drums 16 9")
+        chat.handle("new bass 16 0")
+        sequencer_events.clear()
+
+        chat.handle("delete bass")
+
+        assert {"type": "ui", "select": "drums"} in sequencer_events
+
     def test_undone_delete_keeps_the_replacement_selection(self):
         # Open tabs moved to "drums" on delete, and undo does not move them back.
         chat.handle("new drums 16 9")

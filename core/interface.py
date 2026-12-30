@@ -226,9 +226,16 @@ class CommandInterface:
         }
 
     def replace_missing_selection(self) -> None:
-        """Select the first pattern if the selected one is gone, as open tabs do on `state`."""
-        if self._selected_pattern not in self.seq.patterns:
-            self._selected_pattern = next(iter(self.seq.patterns), None)
+        """Select the first pattern if the selected one is gone.
+
+        Announced to open tabs, because their own fallback can pick another pattern:
+        browsers list integer-like names first.
+        """
+        if self._selected_pattern in self.seq.patterns:
+            return
+        self._selected_pattern = None
+        if self.seq.patterns:
+            self._select_pattern(next(iter(self.seq.patterns)))
 
     def _select_pattern(self, name: str) -> None:
         self._selected_pattern = name

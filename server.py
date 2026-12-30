@@ -288,9 +288,9 @@ async def load_session(req: dict):
     else:
         chat.seq.arrangement = Arrangement()
     chat.seq.song_mode = req.get("song_mode", False)
-    chat.replace_missing_selection()
     chat.seq.sync_audio()
     await broadcast(chat.seq.get_state())
+    chat.replace_missing_selection()
     n_pat = len(chat.seq.patterns)
     return {"message": f"Loaded {n_pat} patterns, {chat.seq.bpm} BPM"}
 

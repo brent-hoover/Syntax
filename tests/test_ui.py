@@ -331,3 +331,18 @@ class TestReconnectShowsViewState:
         expect(fresh_page.locator(".arranger-view")).to_be_visible()
         run_command(fresh_page, "view pattern", "View → pattern")
         expect(fresh_page.locator(".pattern-list-item.selected")).to_contain_text("bass")
+
+
+class TestDeletedSelection:
+    def test_open_tab_shows_the_replacement_a_reload_shows(self, fresh_page):
+        # Browsers list integer-like keys first, so "1" is first here but not on the server.
+        run_command(fresh_page, "new drums 16 9", "Created pattern 'drums'")
+        run_command(fresh_page, "new 1 16 0", "Created pattern '1'")
+        run_command(fresh_page, "new bass 16 0", "Created pattern 'bass'")
+        selected = fresh_page.locator(".pattern-list-item.selected .pattern-name")
+
+        run_command(fresh_page, "delete bass", "Deleted 'bass'")
+
+        expect(selected).to_have_text("drums")
+        reload_page(fresh_page)
+        expect(selected).to_have_text("drums")
