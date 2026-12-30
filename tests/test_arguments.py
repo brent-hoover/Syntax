@@ -62,15 +62,20 @@ class TestParseNumberRanges:
         ],
     )
     def test_expands_numbers_and_ranges(self, text, numbers):
-        assert parse_number_ranges(text, "steps") == numbers
+        assert parse_number_ranges(text, "steps", 4095) == numbers
 
     @pytest.mark.parametrize("part", ["x", "-1", "0-", "0-15:0", "0-15:x", "0-15z", "8-4", "1.5"])
     def test_rejects_a_malformed_part(self, part):
         with pytest.raises(InvalidArgumentError, match="steps must be like") as error:
-            parse_number_ranges(f"0,{part}", "steps")
+            parse_number_ranges(f"0,{part}", "steps", 4095)
         assert str(error.value).endswith(f"got {part!r}")
 
     @pytest.mark.parametrize("text", ["", ","])
     def test_rejects_text_without_numbers(self, text):
         with pytest.raises(InvalidArgumentError, match="no steps in"):
-            parse_number_ranges(text, "steps")
+            parse_number_ranges(text, "steps", 4095)
+
+    @pytest.mark.parametrize("text", ["4096", "0-1000000000", "0-1000000000,x"])
+    def test_rejects_numbers_above_the_maximum(self, text):
+        with pytest.raises(InvalidArgumentError, match="steps must be at most 4095, got"):
+            parse_number_ranges(text, "steps", 4095)

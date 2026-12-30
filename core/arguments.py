@@ -41,20 +41,25 @@ def parse_decimal(
     return number
 
 
-def parse_number_ranges(text: str, name: str) -> list[int]:
-    """Expand comma-separated numbers and ranges, such as "0,4" or "0-15:2", in written order."""
+def parse_number_ranges(text: str, name: str, maximum: int) -> list[int]:
+    """Expand comma-separated numbers and ranges, such as "0,4" or "0-15:2", in written order.
+
+    `maximum` also stops a mistyped range from filling the memory.
+    """
     parts = [part.strip() for part in text.split(",") if part.strip()]
     if not parts:
         raise InvalidArgumentError(f"no {name} in {text!r}")
-    return [number for part in parts for number in _expand_range(part, name)]
+    return [number for part in parts for number in _expand_range(part, name, maximum)]
 
 
-def _expand_range(part: str, name: str) -> range:
+def _expand_range(part: str, name: str, maximum: int) -> range:
     match = _NUMBER_RANGE.fullmatch(part)
     if match:
         start = int(match["start"])
         end = int(match["end"] or start)
         stride = int(match["stride"] or 1)
+        if end > maximum:
+            raise InvalidArgumentError(f"{name} must be at most {maximum}, got {part!r}")
         if stride > 0 and start <= end:
             return range(start, end + 1, stride)
     raise InvalidArgumentError(f"{name} must be like 0,4,8 or 0-15 or 0-15:2, got {part!r}")

@@ -383,7 +383,9 @@ class CommandInterface:
         return parse_whole_number(text, "CC value", 0, MAX_MIDI_DATA)
 
     def parse_steps(self, text: str, max_steps: int) -> list[int]:
-        return [step % max_steps for step in parse_number_ranges(text, "steps")]
+        return [
+            step % max_steps for step in parse_number_ranges(text, "steps", MAX_PATTERN_STEPS - 1)
+        ]
 
     def euclidean_rhythm(self, hits: int, steps: int) -> list[int]:
         if hits >= steps:
@@ -655,7 +657,7 @@ class CommandInterface:
         pat = self.seq.patterns[pat_name]
         if val_str.endswith("%"):
             factor = 1.0 + (
-                parse_decimal(val_str[:-1], "volume change", maximum=MAX_VOLUME_PERCENT) / 100.0
+                parse_decimal(val_str[:-1], "volume change", -100, MAX_VOLUME_PERCENT) / 100.0
             )
             delta = 0
         else:
