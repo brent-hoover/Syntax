@@ -524,6 +524,17 @@ def test_oversleeping_does_not_cause_a_burst(monkeypatch):
     assert min(gaps) >= STEP_SECONDS - WAKE_DELAY_SECONDS
 
 
+def test_waking_exactly_one_step_late_does_not_cause_a_burst(monkeypatch):
+    # At 100 BPM the lateness, rounded, comes out just under one step.
+    step_seconds = 0.15
+    monkeypatch.setattr(Sequencer, "step_duration", step_seconds)
+    clock = SimulatedTime(last_step=3, wake_delay=0, oversleep={1: step_seconds})
+
+    midi_output = simulate_run(monkeypatch, clock, every_step_pattern())
+
+    assert midi_output.sent_at["note_on"] == pytest.approx([0, 0.3, 0.45, 0.6])
+
+
 def test_short_overrun_is_made_up(monkeypatch):
     clock = SimulatedTime(last_step=5)
 

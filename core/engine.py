@@ -194,7 +194,7 @@ class Sequencer:
                     logger.debug("step %d", self.current_step)
 
                 now = time.perf_counter()
-                if now - step_time >= self.step_duration:
+                if now >= step_time + self.step_duration:
                     # Resume the beat from now: playing the missed steps at once to catch
                     # up would sound as a burst.
                     step_time = now
