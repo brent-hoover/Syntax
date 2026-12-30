@@ -1177,7 +1177,7 @@ class CommandInterface:
             ).start()
 
         if track and track.sends_audio and self.seq.audio and track.instrument:
-            self.seq.audio.note_on(note, vel, track.name, patch=dict(track.patch))
+            self.seq.audio.note_on(note, vel, track.name, patch=copy.deepcopy(track.patch))
 
         self._emit(f"  ✓ {self._note_name(note)} v{vel}{' → ' + track.name if track else ''}")
         self.seq._notify(
