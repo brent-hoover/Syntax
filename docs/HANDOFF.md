@@ -74,12 +74,13 @@ PARAMS = {
 In `core/engine.py`, `_fire_notes` records each audio note as
 `(note, track_name, off_time)` in `self.audio_active_notes`. `_run()` checks that
 list each step, alongside the MIDI note-off loop, and calls
-`self.audio.note_off(note, track_name)` when `now >= off_time`.
+`self.audio.note_off(note, track_name, due_time=step_time)` when `now >= off_time`.
 
 `AudioEngine.note_off()` queues a NoteEvent with velocity=0 on
 the track's voice builder thread, behind any note-ons still being built. The builder
-passes it to the callback, which calls `voice.release()` on every voice with that
-note on that track. The same note on other tracks keeps sounding.
+passes it to the callback, which waits for the sample that `due_time` falls on and then
+calls `voice.release()` on every voice with that note on that track. The same note on
+other tracks keeps sounding.
 
 ### 2. `_resolve()` in SynthDispatcher returns wrong type on error
 
@@ -231,7 +232,8 @@ def test_engine_start_stop():
 
 def test_engine_note_on_spawns_voice():
     # after note_on, the track's builder thread builds the voice,
-    # then the next callback adds it to _voices
+    # then the next callback adds it to _voices (with a due_time: the callback for the
+    # block that the note falls in)
 
 # Test SynthDispatcher
 def test_set_valid_param():

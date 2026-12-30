@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
 
-from audio.engine import MAX_VOICES, AudioEngine
+from audio.engine import BLOCK_SIZE, HIT_DELAY_SECONDS, MAX_VOICES, SAMPLE_RATE, AudioEngine
 from audio.synths.drum import DrumVoice
 from audio.synths.sampler import SamplerVoice
 from audio.synths.sine import SineVoice
@@ -56,12 +57,17 @@ def start_engine_without_device() -> AudioEngine:
     return engine
 
 
-def render_pending_notes(engine: AudioEngine) -> None:
-    """Let every voice builder finish its queued notes, then run one callback."""
+def finish_building(engine: AudioEngine) -> None:
+    """Let every voice builder finish its queued notes."""
     for builder in engine._voice_builders.values():
         builder._note_events.put(None)
         builder._thread.join(timeout=2.0)
     engine._voice_builders.clear()
+
+
+def render_pending_notes(engine: AudioEngine) -> None:
+    """Let every voice builder finish its queued notes, then run one callback."""
+    finish_building(engine)
     engine._callback(np.zeros((256, 2), dtype=np.float32), 256, None, None)
 
 
@@ -485,6 +491,209 @@ class TestVoiceBuilder:
         assert [voice.note for voice in engine._voices] == [62]
 
 
+# ── Hit timing ────────────────────────────────────────────────────────────────
+
+
+class SteadyVoice(Voice):
+    """Plays a constant level until released, so its first and last samples are visible."""
+
+    def render(self, frames: int) -> np.ndarray:
+        return np.full((frames, 2), 0.0 if self._released else 0.5, dtype=np.float32)
+
+    def release(self) -> None:
+        super().release()
+        self.active = False
+
+
+class FakeOutputDevice:
+    """Asks the engine for blocks as a device would, on clocks that the test controls.
+
+    The device's clock has its own starting point, and the first block is heard some time
+    after it was asked for.
+    """
+
+    FIRST_CALLBACK_TIME = 100.0  # on the sequencer's clock
+    FIRST_BLOCK_HEARD_AT = 5000.0  # on the device's clock
+
+    def __init__(self, engine: AudioEngine, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._engine = engine
+        self._frames_played = 0
+        sequencer_clock = SimpleNamespace(perf_counter=lambda: self.FIRST_CALLBACK_TIME)
+        monkeypatch.setattr("audio.engine.time", sequencer_clock)
+
+    def play_block(self) -> np.ndarray:
+        """Return one channel of the next block."""
+        heard_at = self.FIRST_BLOCK_HEARD_AT + self._frames_played / SAMPLE_RATE
+        return self._play_block(SimpleNamespace(outputBufferDacTime=heard_at))
+
+    def play_block_without_clock(self) -> np.ndarray:
+        """PortAudio reports 0 when the audio system gives it no time."""
+        return self._play_block(SimpleNamespace(outputBufferDacTime=0.0))
+
+    def play_blocks(self, count: int) -> np.ndarray:
+        return np.concatenate([self.play_block() for _ in range(count)])
+
+    def due_time_of(self, sample: int) -> float:
+        """The due time of a note that should be heard at `sample`, counted from the start."""
+        return self.FIRST_CALLBACK_TIME + sample / SAMPLE_RATE - HIT_DELAY_SECONDS
+
+    def _play_block(self, time_info: SimpleNamespace) -> np.ndarray:
+        block = np.zeros((BLOCK_SIZE, 2), dtype=np.float32)
+        self._engine._callback(block, BLOCK_SIZE, time_info, None)
+        self._frames_played += BLOCK_SIZE
+        return block[:, 0]
+
+
+def sounding_samples(audio: np.ndarray) -> tuple[int, int]:
+    """The first sample that sounds and the first silent one after it."""
+    [sounding] = np.nonzero(audio)
+    assert sounding.size, "nothing sounded"
+    first, last = int(sounding[0]), int(sounding[-1])
+    assert sounding.size == last - first + 1, "the note was interrupted"
+    return first, last + 1
+
+
+class TestHitTiming:
+    """Notes with a due time sound at a fixed delay after it, wherever that is in a block."""
+
+    @pytest.fixture()
+    def engine(self):
+        engine = start_engine_without_device()
+        engine.register("kit", SteadyVoice)
+        engine.register("bass", SteadyVoice)
+        yield engine
+        engine.stop()
+
+    @pytest.fixture()
+    def device(self, engine, monkeypatch):
+        device = FakeOutputDevice(engine, monkeypatch)
+        device.play_block()
+        return device
+
+    @pytest.mark.parametrize("sample", [300, 512, 767, 768, 1000])
+    def test_hit_starts_on_its_sample(self, engine, device, sample):
+        engine.note_on(42, 100, "kit", due_time=device.due_time_of(sample))
+        finish_building(engine)
+        first, _ = sounding_samples(device.play_blocks(8))
+        assert first + BLOCK_SIZE == sample
+
+    def test_hits_are_evenly_spaced_however_early_they_are_ready(self, engine, device):
+        """The second hit is ready three blocks before its time, the first only one."""
+        engine.note_on(42, 100, "kit", due_time=device.due_time_of(600))
+        engine.note_off(42, "kit", due_time=device.due_time_of(700))
+        finish_building(engine)
+        before = device.play_block()
+        engine.note_on(42, 100, "kit", due_time=device.due_time_of(1600))
+        finish_building(engine)
+        audio = np.concatenate([np.zeros(BLOCK_SIZE), before, device.play_blocks(6)])
+        hit_starts = np.flatnonzero(np.diff((audio != 0).astype(int)) == 1) + 1
+        assert hit_starts.tolist() == [600, 1600]
+
+    def test_late_hit_starts_at_the_next_block(self, engine, device):
+        engine.note_on(42, 100, "kit", due_time=device.due_time_of(100))
+        finish_building(engine)
+        first, _ = sounding_samples(device.play_block())
+        assert first == 0
+
+    def test_note_lasts_from_its_due_time_to_the_note_offs(self, engine, device):
+        engine.note_on(42, 100, "kit", due_time=device.due_time_of(300))
+        engine.note_off(42, "kit", due_time=device.due_time_of(1300))
+        finish_building(engine)
+        first, end = sounding_samples(device.play_blocks(8))
+        assert end - first == 1000
+
+    def test_hits_on_different_tracks_start_in_due_order(self, engine, device):
+        """The later hit is ready first, and both fall in one block."""
+        engine.note_on(36, 100, "bass", due_time=device.due_time_of(450))
+        finish_building(engine)
+        engine.note_on(42, 100, "kit", due_time=device.due_time_of(300))
+        finish_building(engine)
+        block = device.play_block()
+        level_changes = np.flatnonzero(np.diff(block)) + 1 + BLOCK_SIZE
+        assert level_changes.tolist() == [300, 450]
+
+    def test_repeated_note_starts_on_the_sample_the_last_one_ends(self, engine, device):
+        engine.note_on(42, 100, "kit", due_time=device.due_time_of(300))
+        engine.note_off(42, "kit", due_time=device.due_time_of(900))
+        engine.note_on(42, 100, "kit", due_time=device.due_time_of(900))
+        finish_building(engine)
+        audio = device.play_blocks(4)
+        first, end = sounding_samples(audio)
+        assert (first + BLOCK_SIZE, end) == (300, audio.size)
+        assert len(engine._voices) == 1
+
+    def test_note_without_a_due_time_starts_at_the_next_block(self, engine, device):
+        engine.note_on(42, 100, "kit")
+        finish_building(engine)
+        first, _ = sounding_samples(device.play_block())
+        assert first == 0
+
+    def test_cancelling_discards_hits_that_have_not_started(self, engine, device):
+        engine.note_on(42, 100, "kit", due_time=device.due_time_of(1000))
+        engine.cancel_scheduled_notes()
+        engine.note_on(36, 100, "kit")
+        finish_building(engine)
+        device.play_blocks(5)
+        assert [voice.note for voice in engine._voices] == [36]
+
+    def test_cancelling_releases_a_note_whose_end_was_scheduled(self, engine, device):
+        engine.note_on(42, 100, "kit", due_time=device.due_time_of(300))
+        engine.note_off(42, "kit", due_time=device.due_time_of(1300))
+        # Not finish_building, which ends the builder that has to pass on the cancellation
+        TestVoiceBuilder._wait_until(lambda: engine._ready_notes.qsize() == 2)
+        device.play_block()
+        engine.cancel_scheduled_notes()
+        finish_building(engine)
+        assert not device.play_block().any()
+
+    def test_cancelling_leaves_a_note_without_a_due_time_sounding(self, engine, device):
+        engine.note_on(42, 100, "kit")
+        engine.cancel_scheduled_notes()
+        finish_building(engine)
+        assert device.play_block().all()
+
+    def test_hit_with_an_unusable_due_time_starts_at_the_next_block(self, engine, device):
+        """`bpm nan` is accepted; an error in the callback would end all audio."""
+        engine.note_on(42, 100, "kit", due_time=float("nan"))
+        finish_building(engine)
+        assert device.play_block().all()
+
+    def test_engine_stop_discards_hits_that_have_not_started(self, engine, device, monkeypatch):
+        engine.note_on(42, 100, "kit", due_time=device.due_time_of(1000))
+        finish_building(engine)
+        device.play_block()
+        engine.stop()
+        with patch("sounddevice.OutputStream"):
+            engine.start()
+        assert not FakeOutputDevice(engine, monkeypatch).play_blocks(8).any()
+
+    def test_restarted_stream_is_timed_by_its_own_first_block(self, engine, device, monkeypatch):
+        engine.stop()
+        with patch("sounddevice.OutputStream"):
+            engine.start()
+        monkeypatch.setattr(FakeOutputDevice, "FIRST_BLOCK_HEARD_AT", 9000.0)
+        restarted_device = FakeOutputDevice(engine, monkeypatch)
+        restarted_device.play_block()
+        engine.note_on(42, 100, "kit", due_time=restarted_device.due_time_of(600))
+        finish_building(engine)
+        first, _ = sounding_samples(restarted_device.play_blocks(4))
+        assert first + BLOCK_SIZE == 600
+
+    def test_without_a_device_clock_hits_start_at_the_next_block(self, engine, monkeypatch):
+        device = FakeOutputDevice(engine, monkeypatch)
+        engine.note_on(42, 100, "kit", due_time=device.due_time_of(1000))
+        finish_building(engine)
+        first, _ = sounding_samples(device.play_block_without_clock())
+        assert first == 0
+
+    def test_waiting_hit_starts_if_the_device_clock_is_lost(self, engine, device):
+        engine.note_on(42, 100, "kit", due_time=device.due_time_of(1000))
+        finish_building(engine)
+        assert not device.play_block().any()
+        first, _ = sounding_samples(device.play_block_without_clock())
+        assert first == 0
+
+
 # ── SynthDispatcher ───────────────────────────────────────────────────────────
 
 
@@ -849,7 +1058,7 @@ class TestFireNotesRouting:
         audio = MagicMock()
         track = Track("bass", output="audio", instrument="sine", patch={"attack": 0.1})
         self._fire_one_note(sequencer, track, audio)
-        audio.note_on.assert_called_once_with(60, 100, "bass", patch={"attack": 0.1})
+        audio.note_on.assert_called_once_with(60, 100, "bass", patch={"attack": 0.1}, due_time=0.0)
         assert [n[:2] for n in sequencer.seq.audio_active_notes] == [(60, "bass")]
         assert sequencer.seq.port.sent == []
 

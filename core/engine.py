@@ -17,6 +17,9 @@ from core.tracks import Track
 
 logger = logging.getLogger(__name__)
 
+# A note that ends exactly on a step can come out a rounding error after it.
+ROUNDING_TOLERANCE_SECONDS = 1e-6
+
 
 class Sequencer:
     def __init__(self, port: MidiOutput) -> None:
@@ -69,6 +72,9 @@ class Sequencer:
     def _fire_notes(self, pat, step_notes, now, *, step=None, swing=0, stop_event=None) -> None:
         """Send note events for a pattern step, routing via track config.
 
+        `now` is when the notes are due. They are sent at once, perhaps a little late,
+        but their gates count from it, so a late step does not lengthen its notes. The
+        audio engine places its notes by it, so there they are not even late.
         `stop_event` belongs to the run the notes are part of (default: the current
         one). Once it is set nothing more is sent, even if a later run is playing.
         """
@@ -99,7 +105,9 @@ class Sequencer:
                     self.active_notes.append((note, pat.channel, off_time))
 
                 if audio is not None and audio_track is not None:
-                    audio.note_on(note, vel, audio_track.name, patch=dict(audio_track.patch))
+                    audio.note_on(
+                        note, vel, audio_track.name, patch=dict(audio_track.patch), due_time=now
+                    )
                     self.audio_active_notes.append((note, audio_track.name, off_time))
 
             note_name = midi_to_note_name(note, self.octave_offset)
@@ -161,18 +169,37 @@ class Sequencer:
         return max(0, min(127, round(prev_v + (next_v - prev_v) * t)))
 
     def _all_notes_off(self) -> None:
+        """Silence every note at once, including audio hits that have not started yet."""
+        midi_notes, audio_notes = self._take_held_notes()
+        # After taking the notes: one played in between is then cancelled as well, and not
+        # released before it starts, which would leave it sounding.
+        if self.audio is not None:
+            self.audio.cancel_scheduled_notes()
+        self._release_notes(midi_notes, audio_notes, audio_due_time=None)
+
+    def _take_held_notes(self) -> tuple[list[tuple[int, int, float]], list[tuple[int, str, float]]]:
+        """Return the held MIDI and audio notes, which the caller must then release."""
         with self._notes_lock:
             midi_notes = list(self.active_notes)
             audio_notes = list(self.audio_active_notes)
             self.active_notes.clear()
             self.audio_active_notes.clear()
+        return midi_notes, audio_notes
+
+    def _release_notes(
+        self,
+        midi_notes: list[tuple[int, int, float]],
+        audio_notes: list[tuple[int, str, float]],
+        audio_due_time: float | None,
+    ) -> None:
+        """Send note-offs: MIDI for now, audio for its due time (None: also for now)."""
         for note, ch, _t in midi_notes:
             self._send(mido.Message("note_off", note=note, channel=ch, velocity=0))
         for ch in range(16):
             self._send(mido.Message("control_change", channel=ch, control=123, value=0))
         if self.audio is not None:
             for note, track_name, _t in audio_notes:
-                self.audio.note_off(note, track_name)
+                self.audio.note_off(note, track_name, due_time=audio_due_time)
 
     def _kill_thread(self) -> None:
         self._stop_event.set()
@@ -183,36 +210,48 @@ class Sequencer:
     def _run(self, stop_event: threading.Event) -> None:
         """Play steps until `stop_event`, which belongs to this run only, is set."""
         _debug = logger.isEnabledFor(logging.DEBUG)
+        # When the step is due, not when this thread wakes: waits end a few ms late, and
+        # measuring from there would add that to every step.
+        step_time = time.perf_counter()
         while not stop_event.is_set():
             try:
-                step_time = time.perf_counter()
-                now = step_time
                 if _debug:
                     logger.debug("step %d", self.current_step)
 
+                now = time.perf_counter()
+                if now >= step_time + self.step_duration:
+                    # Resume the beat from now: playing the missed steps at once to catch
+                    # up would sound as a burst.
+                    step_time = now
+
+                # MIDI goes by `now`, as it is sent now. Audio goes by the step, or the wake-up
+                # delay could decide on which step a note ends.
+                audio_now = step_time + ROUNDING_TOLERANCE_SECONDS
                 with self._notes_lock:
                     midi_expired = [(n, ch) for n, ch, t in self.active_notes if now >= t]
                     self.active_notes = [(n, ch, t) for n, ch, t in self.active_notes if now < t]
-                    audio_expired = [(n, tn) for n, tn, t in self.audio_active_notes if now >= t]
+                    audio_expired = [
+                        (n, tn) for n, tn, t in self.audio_active_notes if audio_now >= t
+                    ]
                     self.audio_active_notes = [
-                        (n, tn, t) for n, tn, t in self.audio_active_notes if now < t
+                        (n, tn, t) for n, tn, t in self.audio_active_notes if audio_now < t
                     ]
                 for note, ch in midi_expired:
                     self._send(mido.Message("note_off", note=note, channel=ch, velocity=0))
                 if self.audio is not None:
                     for note, track_name in audio_expired:
-                        self.audio.note_off(note, track_name)
+                        self.audio.note_off(note, track_name, due_time=step_time)
 
                 if stop_event.is_set():
                     break
 
                 if self.song_mode:
                     if self._is_song_over():
-                        self._end_song()
+                        self._end_song(step_time)
                         break
-                    self._run_song_step(now, stop_event)
+                    self._run_song_step(step_time, stop_event)
                 else:
-                    self._run_pattern_step(now, stop_event)
+                    self._run_pattern_step(step_time, stop_event)
 
                 if stop_event.is_set():
                     break  # current_step may already belong to the next run
@@ -220,15 +259,15 @@ class Sequencer:
                 self.current_step += 1
                 self._notify({"type": "playhead", "step": self.current_step - 1})
 
-                elapsed = time.perf_counter() - step_time
-                sleep_time = self.step_duration - elapsed
+                step_time += self.step_duration
+                sleep_time = step_time - time.perf_counter()
                 if sleep_time > 0:
                     stop_event.wait(sleep_time)
             except Exception:
                 logger.error("Exception in playback thread", exc_info=True)
                 break
 
-    def _run_pattern_step(self, now: float, stop_event: threading.Event) -> None:
+    def _run_pattern_step(self, step_time: float, stop_event: threading.Event) -> None:
         """Fire notes for all patterns at the current step (loop mode)."""
         is_odd_step = self.current_step % 2 == 1
         for pat in self.patterns.values():
@@ -262,7 +301,7 @@ class Sequencer:
             if not step_notes:
                 continue
             if not is_odd_step:
-                self._fire_notes(pat, step_notes, now, step=cur, stop_event=stop_event)
+                self._fire_notes(pat, step_notes, step_time, step=cur, stop_event=stop_event)
             else:
                 straight = []
                 by_swing: dict[int, list] = {}
@@ -274,13 +313,13 @@ class Sequencer:
                     else:
                         by_swing.setdefault(sw, []).append(entry)
                 if straight:
-                    self._fire_notes(pat, straight, now, step=cur, stop_event=stop_event)
+                    self._fire_notes(pat, straight, step_time, step=cur, stop_event=stop_event)
                 for sw_val, notes in by_swing.items():
-                    delay = self.step_duration * (sw_val / 100) * 0.5
+                    swung_time = step_time + self.step_duration * (sw_val / 100) * 0.5
                     threading.Timer(
-                        delay,
+                        max(0.0, swung_time - time.perf_counter()),
                         self._fire_notes,
-                        args=(pat, notes, now + delay),
+                        args=(pat, notes, swung_time),
                         kwargs={"step": cur, "swing": sw_val, "stop_event": stop_event},
                     ).start()
 
@@ -291,15 +330,20 @@ class Sequencer:
         measure = self.current_step // self.arrangement.measure_steps
         return measure > max(self.arrangement.clips)
 
-    def _end_song(self) -> None:
-        """Stop from the playback thread, which cannot use stop(): that joins this thread."""
+    def _end_song(self, end_time: float) -> None:
+        """Stop from the playback thread, which cannot use stop(): that joins this thread.
+
+        Audio is heard later than it is sent, so its last notes are left to end on time.
+        """
         if not self._claim_stop():
             return  # stop() got here first and does the cleanup
         logger.info("Song ended")
         self._stop_event.set()
-        self._finish_stop()
+        midi_notes, audio_notes = self._take_held_notes()
+        self._release_notes(midi_notes, audio_notes, audio_due_time=end_time)
+        self._notify_stopped()
 
-    def _run_song_step(self, now: float, stop_event: threading.Event) -> None:
+    def _run_song_step(self, step_time: float, stop_event: threading.Event) -> None:
         """Fire clips from the arrangement at the current step (song mode)."""
         measure = self.current_step // self.arrangement.measure_steps
         step_within_measure = self.current_step % self.arrangement.measure_steps
@@ -319,7 +363,7 @@ class Sequencer:
 
             step_notes = pat.data.get(pat_step, [])
             if step_notes:
-                self._fire_notes(pat, step_notes, now, step=pat_step, stop_event=stop_event)
+                self._fire_notes(pat, step_notes, step_time, step=pat_step, stop_event=stop_event)
 
     def play(self) -> str | None:
         if self.playing:
@@ -344,7 +388,8 @@ class Sequencer:
             return None
         logger.info("Stopping playback")
         self._kill_thread()
-        self._finish_stop()
+        self._all_notes_off()
+        self._notify_stopped()
         return "⏹ Stopped"
 
     def _claim_stop(self) -> bool:
@@ -354,8 +399,7 @@ class Sequencer:
             self.playing = False
         return was_playing
 
-    def _finish_stop(self) -> None:
-        self._all_notes_off()  # clears active_notes and audio_active_notes
+    def _notify_stopped(self) -> None:
         self._notify({"type": "transport", "playing": False, "bpm": self.bpm})
 
     def close(self) -> None:
