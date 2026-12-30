@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
-import contextlib
+import copy
 import json
 import logging
+import math
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from audio.synths.drum import DEFAULT_808_KIT, KIT_PARAMS
+
 if TYPE_CHECKING:
+    from audio.params import Param
     from core.engine import Sequencer
 
 logger = logging.getLogger(__name__)
 
 PRESETS_DIR = Path(__file__).parent.parent / "presets"
+
+# One filename component: no separators, and no leading dot, which rules out "..".
+# 60 characters of up to 4 UTF-8 bytes, plus ".json", stay below the usual 255-byte limit.
+_PRESET_NAME = re.compile(r"[\w-][\w.-]{0,59}")
 
 
 class SynthDispatcher:
@@ -151,7 +160,11 @@ class SynthDispatcher:
         if result is None:
             return err
         track, voice_cls, params = result
-        track.patch = {k: p.default for k, p in params.items()}
+        default_patch = {k: p.default for k, p in params.items()}
+        if track.instrument == "drum":
+            default_patch.update(copy.deepcopy(DEFAULT_808_KIT))
+        # Assigned once, complete: the playback thread may read track.patch at any time.
+        track.patch = default_patch
         self._seq._notify({"type": "ui", "synth_patch": track_name, "patch": dict(track.patch)})
         return [f"  ✓ '{track_name}' reset to defaults"]
 
@@ -178,25 +191,36 @@ class SynthDispatcher:
                 return [f"  No presets for {synth_name}"]
             return [f"  {synth_name} presets: {', '.join(f.stem for f in files)}"]
 
-        if len(args) < 2:
-            return [f"  Usage: @{track_name} preset {sub} <name>"]
+        if len(args) != 2:
+            return [f"  Usage: @{track_name} preset {sub} <name> (one word)"]
         preset_name = args[1]
-        preset_path = preset_dir / f"{preset_name}.json"
+        preset_path = _preset_path(preset_dir, preset_name)
+        if preset_path is None:
+            return [
+                f"  Invalid preset name '{preset_name}'. "
+                "Use up to 60 letters, digits, '_', '-' and '.', not starting with '.'"
+            ]
 
         if sub == "save":
-            preset_path.write_text(json.dumps(track.patch, indent=2))
+            patch, errors = _validate_preset(synth_name, params, track.patch)
+            if errors:
+                return _preset_errors(preset_name, "saved", errors)
+            preset_path.write_text(json.dumps(patch, indent=2))
             return [f"  ✓ Saved preset '{preset_name}' for {synth_name}"]
 
         if sub == "load":
             if not preset_path.exists():
                 return [f"  Preset '{preset_name}' not found"]
-            data = json.loads(preset_path.read_text())
-            # Validate each value against the param schema
-            for k, v in data.items():
-                if k in params:
-                    with contextlib.suppress(ValueError):
-                        data[k] = params[k].validate(str(v))
-            track.patch = data
+            try:
+                data = json.loads(preset_path.read_text())
+            except ValueError as e:
+                return _preset_errors(preset_name, "loaded", [f"invalid JSON: {e}"])
+            if not isinstance(data, dict):
+                return _preset_errors(preset_name, "loaded", ["expected a JSON object"])
+            patch, errors = _validate_preset(synth_name, params, data)
+            if errors:
+                return _preset_errors(preset_name, "loaded", errors)
+            track.patch = patch
             self._seq._notify({"type": "ui", "synth_patch": track_name, "patch": dict(track.patch)})
             return [f"  ✓ Loaded preset '{preset_name}' into '{track_name}'"]
 
@@ -242,8 +266,10 @@ class SynthDispatcher:
             return output
 
         # Two+ args: set param(s)
-        if len(args) < 3:
-            return [f"  Usage: @{track_name} kit {sound_name} <param> <value>"]
+        if len(args) % 2 == 0:
+            return [
+                f"  Usage: @{track_name} kit {sound_name} <param> <value> [<param> <value> ...]"
+            ]
 
         output: list[str] = []
         i = 1
@@ -275,14 +301,76 @@ class SynthDispatcher:
                 continue
 
             # Numeric params
-            try:
-                value = float(raw_val)
-                slot[param_name] = value
-                output.append(f"  {track_name}.{sound_name}.{param_name} = {value}")
-            except ValueError:
-                slot[param_name] = raw_val
-                output.append(f"  {track_name}.{sound_name}.{param_name} = {raw_val}")
             i += 2
+            param = KIT_PARAMS.get(param_name)
+            if param is None:
+                output.append(
+                    f"  Unknown param '{param_name}'. Available: {', '.join(sorted(KIT_PARAMS))}"
+                )
+                continue
+            try:
+                slot[param_name] = param.validate(raw_val)
+                output.append(f"  {track_name}.{sound_name}.{param_name} = {slot[param_name]}")
+            except ValueError as e:
+                output.append(f"  Error setting '{param_name}': {e}")
 
         self._seq._notify({"type": "ui", "synth_patch": track_name, "patch": dict(track.patch)})
         return output
+
+
+def _preset_path(preset_dir: Path, preset_name: str) -> Path | None:
+    """Return the file for `preset_name`, or None if it is not inside `preset_dir`."""
+    if _PRESET_NAME.fullmatch(preset_name) is None:
+        return None
+    preset_path = preset_dir / f"{preset_name}.json"
+    # A valid name can still be a symlink that leads out of the directory.
+    if preset_path.resolve().parent != preset_dir.resolve():
+        return None
+    return preset_path
+
+
+def _preset_errors(preset_name: str, action: str, errors: list[str]) -> list[str]:
+    """Format why a preset was not `action` ("saved" or "loaded")."""
+    return [f"  Preset '{preset_name}' not {action}:", *(f"    {error}" for error in errors)]
+
+
+def _validate_preset(
+    instrument: str, params: dict[str, Param], stored: dict
+) -> tuple[dict, list[str]]:
+    """Return (patch, errors) for preset values, including drum kit slots."""
+    patch, errors = _validate_stored_values(params, stored)
+    if instrument != "drum":
+        return patch, errors
+
+    for name, slot in stored.items():
+        if isinstance(slot, dict):
+            patch[name], slot_errors = _validate_stored_values(KIT_PARAMS, slot)
+            errors.extend(f"{name}.{error}" for error in slot_errors)
+        elif name in DEFAULT_808_KIT:
+            errors.append(f"{name}: expected a kit slot, got {slot!r}")
+    return patch, errors
+
+
+def _validate_stored_values(params: dict[str, Param], stored: dict) -> tuple[dict, list[str]]:
+    """Return a validated copy of `stored` and one error per invalid value.
+
+    Names without a Param are kept, since voices ignore them, but must not be NaN or
+    infinite: the state broadcast would then be invalid JSON for the browser.
+    """
+    validated = dict(stored)
+    errors: list[str] = []
+    for name, value in stored.items():
+        param = params.get(name)
+        if param is None:
+            if isinstance(value, float) and not math.isfinite(value):
+                errors.append(f"{name}: expected a finite number, got {value}")
+            continue
+        # bool is an int subclass, so it would otherwise pass as a number.
+        if isinstance(value, bool) or not isinstance(value, int | float | str):
+            errors.append(f"{name}: expected a number or text, got {value!r}")
+            continue
+        try:
+            validated[name] = param.validate(str(value))
+        except ValueError as e:
+            errors.append(f"{name}: {e}")
+    return validated, errors

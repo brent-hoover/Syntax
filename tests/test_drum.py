@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from audio.voice import Voice
+from core.constants import _GM_DRUM_DEFAULTS, DRUM_MAP
 from tests.fake_midi_output import FakeMidiOutput
 
 
@@ -16,6 +17,28 @@ from tests.fake_midi_output import FakeMidiOutput
 def _set_sample_rate():
     Voice.SAMPLE_RATE = 48000
     yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_drum_map():
+    """Start from GM defaults and undo edits: DRUM_MAP is shared by every test module."""
+    original_drum_map = dict(DRUM_MAP)
+    DRUM_MAP.clear()
+    DRUM_MAP.update(_GM_DRUM_DEFAULTS)
+    yield
+    DRUM_MAP.clear()
+    DRUM_MAP.update(original_drum_map)
+
+
+@pytest.fixture()
+def chat():
+    """Command interface with a 'drums' track that holds the default 808 kit."""
+    from core.interface import CommandInterface
+
+    ci = CommandInterface(FakeMidiOutput())
+    ci.handle("mktrack drums audio")
+    ci.handle("instrument drums drum")
+    return ci
 
 
 # ── Engine base ──────────────────────────────────────────────────────────────
@@ -586,6 +609,369 @@ class TestDrumVoice:
         voice.render(256)  # Should still work
 
 
+# ── Drum map changes ───────────────────────────────────────────────────────
+
+
+class TestDrumMapChanges:
+    def test_voice_plays_sound_on_remapped_note(self, chat):
+        from audio.synths.drum import DrumVoice
+
+        chat.handle("drummap hihat 44")
+        voice = DrumVoice(note=44, velocity=100, patch=chat.seq.tracks["drums"].patch)
+        assert np.max(np.abs(voice.render(256))) > 0.01
+
+    def test_voice_is_silent_on_note_the_sound_moved_from(self, chat):
+        from audio.synths.drum import DrumVoice
+
+        chat.handle("drummap hihat 44")
+        voice = DrumVoice(note=42, velocity=100, patch=chat.seq.tracks["drums"].patch)
+        assert np.allclose(voice.render(256), 0.0)
+        assert voice.is_done
+
+    def test_drummap_moves_hits_on_drum_track_outside_channel_9(self, chat):
+        chat.handle("new beat 16 0")
+        chat.handle("assign beat drums")
+        chat.handle("put beat 0 hihat")
+        beat = chat.seq.patterns["beat"]
+        beat.muted_notes.add(42)
+        beat.swing_notes[42] = 30
+
+        chat.handle("drummap hihat 44")
+
+        assert [note for note, _, _ in beat.data[0]] == [44]
+        assert beat.muted_notes == {44}
+        assert beat.swing_notes == {44: 30}
+
+    @pytest.mark.parametrize("track_name", ["bass", None])
+    def test_drummap_leaves_melodic_pattern_alone(self, chat, track_name):
+        chat.handle("mktrack bass audio")
+        chat.handle("instrument bass sine")
+        chat.handle("new riff 16 0")
+        riff = chat.seq.patterns["riff"]
+        riff.track = track_name
+        riff.set_step(0, 42)
+
+        chat.handle("drummap hihat 44")
+
+        assert [note for note, _, _ in riff.data[0]] == [42]
+
+    def test_demo_song_drums_all_find_a_kit_sound_after_drummap(self, chat):
+        from audio.synths.drum import find_kit_sound
+
+        chat.handle("load examples/demo_song.json")
+        kit = chat.seq.tracks["drums"].patch
+        hits = chat.seq.patterns["drums_main"].data
+
+        chat.handle("drummap hihat 44")
+
+        sounds = {find_kit_sound(note, kit) for step in hits.values() for note, _, _ in step}
+        assert sounds == {"kick", "snare", "hihat"}
+
+    def test_name_without_kit_slot_does_not_hide_sound_on_same_note(self, chat):
+        """'ride' has no 808 slot, so sharing the kick's note must not silence the kick."""
+        from audio.synths.drum import DrumVoice
+
+        chat.handle("drummap ride 36")
+        voice = DrumVoice(note=36, velocity=100, patch=chat.seq.tracks["drums"].patch)
+        assert np.max(np.abs(voice.render(256))) > 0.01
+
+    def test_last_drum_map_entry_wins_when_kit_sounds_share_a_note(self, chat):
+        from audio.synths.drum import find_kit_sound
+
+        chat.handle("drummap kick 38")  # kick precedes snare in DRUM_MAP
+        assert find_kit_sound(38, chat.seq.tracks["drums"].patch) == "snare"
+
+    def test_tap_routes_remapped_sound_to_drum_track(self, chat):
+        chat.handle("drummap hihat 44")
+        _, output = chat.handle("tap hihat")
+        assert "→ drums" in "\n".join(output)
+
+
+class TestDrumMapMovesHits:
+    """'drummap' moves the hits of one sound and leaves the others where they are."""
+
+    @pytest.fixture(params=[0, 9], ids=["drum-track", "channel-9"])
+    def beat(self, chat, request):
+        """Kick on step 0, snare on step 4, hihat on step 8."""
+        chat.handle(f"new beat 16 {request.param}")
+        if request.param != 9:
+            chat.handle("assign beat drums")
+        for step, sound in [(0, "kick"), (4, "snare"), (8, "hihat")]:
+            chat.handle(f"put beat {step} {sound}")
+        return chat.seq.patterns["beat"]
+
+    @staticmethod
+    def _notes(pattern) -> dict[int, list[int]]:
+        return {step: [n for n, _, _ in hits] for step, hits in pattern.data.items() if hits}
+
+    def test_gm_note_taken_by_another_sound_is_not_moved(self, chat, beat):
+        for remap in ("kick 40", "snare 36", "kick 41"):
+            chat.handle(f"drummap {remap}")
+        assert self._notes(beat) == {0: [41], 4: [36], 8: [42]}
+
+    def test_note_shared_with_another_sound_is_not_moved(self, chat, beat):
+        chat.handle("drummap ride 38")
+        chat.handle("drummap ride 51")
+        assert self._notes(beat) == {0: [36], 4: [38], 8: [42]}
+
+    def test_hits_on_unused_gm_note_follow_the_sound(self, chat, beat):
+        chat.handle("drummap kick 40")
+        beat.set_step(12, 36)
+        chat.handle("drummap kick 41")
+        assert self._notes(beat) == {0: [41], 4: [38], 8: [42], 12: [41]}
+
+    def test_repeating_a_remap_moves_leftover_gm_hits(self, chat, beat):
+        """Sessions saved before drummap covered drum tracks still hold GM notes."""
+        chat.handle("drummap kick 40")
+        beat.set_step(12, 36)
+        chat.handle("drummap kick 40")
+        assert self._notes(beat)[12] == [40]
+
+    def test_reset_moves_hits_mutes_and_swing_back(self, chat, beat):
+        chat.handle("drummap hihat 44")
+        beat.muted_notes.add(44)
+        beat.swing_notes[44] = 30
+        _, output = chat.handle("drummap reset")
+        assert self._notes(beat) == {0: [36], 4: [38], 8: [42]}
+        assert beat.muted_notes == {42}
+        assert beat.swing_notes == {42: 30}
+        assert "Updated 1 hit(s)" in "\n".join(output)
+
+    def test_reset_keeps_swapped_sounds_apart(self, chat, beat):
+        for remap in ("kick 40", "snare 36", "kick 38"):
+            chat.handle(f"drummap {remap}")
+        assert self._notes(beat) == {0: [38], 4: [36], 8: [42]}
+        beat.muted_notes.add(38)
+        beat.swing_notes.update({38: 10, 36: 20})
+
+        chat.handle("drummap reset")
+
+        assert self._notes(beat) == {0: [36], 4: [38], 8: [42]}
+        assert beat.muted_notes == {36}
+        assert beat.swing_notes == {36: 10, 38: 20}
+
+    def test_reset_does_not_move_hits_already_on_a_gm_note(self, chat, beat):
+        """'ride' shares the kick's note; the hits there must stay with the kick."""
+        chat.handle("drummap ride 36")
+        chat.handle("drummap reset")
+        assert self._notes(beat)[0] == [36]
+
+    def test_reset_ignores_removed_custom_name_on_the_same_note(self, chat, beat):
+        chat.handle("drummap hihat 44")
+        chat.handle("drummap shaker 44")
+        chat.handle("drummap reset")
+        assert self._notes(beat)[8] == [42]
+
+    @pytest.mark.parametrize(
+        ("remaps", "expected_kick"),
+        [(["kick 40", "ride 40", "reset"], 36), (["ride 36", "kick 40"], 40)],
+    )
+    def test_name_without_kit_slot_does_not_claim_kit_hits(self, chat, remaps, expected_kick):
+        """The 808 kit has no 'ride', so a shared note plays the kick and belongs to it."""
+        chat.handle("new beat 16 0")
+        chat.handle("assign beat drums")
+        chat.handle("put beat 0 kick")
+        for remap in remaps:
+            chat.handle(f"drummap {remap}")
+        assert self._notes(chat.seq.patterns["beat"]) == {0: [expected_kick]}
+
+    def test_every_name_can_claim_hits_without_a_kit(self, chat):
+        """A MIDI pattern has no kit to consult: an external synth may play 'ride'."""
+        chat.handle("new beat 16 9")
+        chat.handle("put beat 0 kick")
+        chat.handle("drummap ride 36")
+        chat.handle("drummap kick 40")
+        assert self._notes(chat.seq.patterns["beat"]) == {0: [36]}
+
+    def test_kit_is_ignored_on_midi_only_drum_track(self, chat):
+        """The kit does not play there, so 'ride' keeps its hits despite having no slot."""
+        chat.handle("output drums midi")
+        chat.handle("new beat 16 0")
+        chat.handle("assign beat drums")
+        chat.handle("drummap ride 36")
+        chat.handle("put beat 0 ride")
+        chat.handle("drummap kick 40")
+        assert self._notes(chat.seq.patterns["beat"]) == {0: [36]}
+        chat.handle("drummap ride 41")
+        assert self._notes(chat.seq.patterns["beat"]) == {0: [41]}
+
+    @pytest.mark.parametrize("note", ["128", "20000", "C-5", "C20"])
+    def test_note_outside_midi_range_is_rejected(self, chat, beat, note):
+        drum_map_before = dict(DRUM_MAP)
+        _, output = chat.handle(f"drummap kick {note}")
+        assert "0-127" in "\n".join(output)
+        assert drum_map_before == DRUM_MAP
+        assert self._notes(beat)[0] == [36]
+
+    @pytest.mark.parametrize("note", [0, 127])
+    def test_midi_range_limits_are_accepted(self, chat, beat, note):
+        chat.handle(f"drummap kick {note}")
+        assert self._notes(beat)[0] == [note]
+
+    def test_count_covers_only_hits_that_moved(self, chat, beat):
+        beat.set_step(12, 40)
+        _, output = chat.handle("drummap kick 40")
+        assert "Updated 1 hit(s)" in "\n".join(output)
+        _, output = chat.handle("drummap kick 40")
+        assert "Updated" not in "\n".join(output)
+
+
+class TestUndoAfterDrummap:
+    """Undo keeps the drum map and converts the restored hits to it."""
+
+    @pytest.fixture(params=[0, 9], ids=["drum-track", "channel-9"])
+    def beat_chat(self, chat, request):
+        chat.handle(f"new beat 16 {request.param}")
+        if request.param != 9:
+            chat.handle("assign beat drums")
+        chat.handle("put beat 0 kick")
+        chat.handle("put beat 8 hihat")
+        return chat
+
+    @staticmethod
+    def _notes(chat, pattern_name: str = "beat") -> dict[int, list[int]]:
+        steps = chat.seq.patterns[pattern_name].data
+        return {step: [n for n, _, _ in hits] for step, hits in steps.items() if hits}
+
+    def test_undo_keeps_drum_map_and_converts_hits(self, beat_chat):
+        beat_chat.handle("drummap hihat 44")
+        beat_chat.handle("undo")
+        assert DRUM_MAP["hihat"] == 44
+        assert self._notes(beat_chat) == {0: [36], 8: [44]}
+
+    def test_undo_and_redo_of_older_command_convert_hits(self, beat_chat):
+        beat_chat.handle("drummap hihat 44")
+        beat_chat.handle("undo")
+        beat_chat.handle("undo")
+        assert self._notes(beat_chat) == {0: [36]}
+        beat_chat.handle("redo")
+        assert self._notes(beat_chat) == {0: [36], 8: [44]}
+        beat_chat.handle("redo")
+        assert self._notes(beat_chat) == {0: [36], 8: [44]}
+
+    def test_undo_and_redo_convert_mutes_and_swing(self, beat_chat):
+        beat = beat_chat.seq.patterns["beat"]
+        beat.muted_notes.add(42)
+        beat.swing_notes[42] = 30
+        beat_chat.handle("drummap hihat 44")
+        for command in ("undo", "redo"):
+            beat_chat.handle(command)
+            beat = beat_chat.seq.patterns["beat"]
+            assert beat.muted_notes == {44}
+            assert beat.swing_notes == {44: 30}
+
+    def test_undo_keeps_swapped_sounds_apart(self, beat_chat):
+        for remap in ("kick 40", "hihat 36", "kick 42"):
+            beat_chat.handle(f"drummap {remap}")
+        for _ in range(3):
+            beat_chat.handle("undo")
+            assert self._notes(beat_chat) == {0: [42], 8: [36]}
+
+    def test_undo_gives_shared_note_to_the_sound_in_the_kit(self, chat):
+        chat.handle("new beat 16 0")
+        chat.handle("assign beat drums")
+        chat.handle("drummap ride 36")
+        chat.handle("put beat 0 kick")
+        chat.handle("drummap ride 51")
+        chat.handle("drummap kick 40")
+        for _ in range(2):
+            chat.handle("undo")
+            assert self._notes(chat) == {0: [40]}
+
+    def test_undo_after_reset_converts_to_gm_notes(self, beat_chat):
+        beat_chat.handle("drummap hihat 44")
+        beat_chat.handle("drummap reset")
+        beat_chat.handle("undo")
+        assert self._notes(beat_chat) == {0: [36], 8: [42]}
+
+    def test_undo_leaves_melodic_pattern_alone(self, beat_chat):
+        beat_chat.handle("new riff 16 0")
+        beat_chat.seq.patterns["riff"].set_step(0, 42)
+        beat_chat.handle("drummap hihat 44")
+        beat_chat.handle("undo")
+        assert self._notes(beat_chat, "riff") == {0: [42]}
+
+
+# ── Track-level params, reset and attack ───────────────────────────────────
+
+
+class TestDrumTrackControls:
+    @staticmethod
+    def _peak(patch: dict, frames: int = 1024) -> float:
+        from audio.synths.drum import DrumVoice
+
+        voice = DrumVoice(note=36, velocity=100, patch=patch)
+        return float(np.max(np.abs(voice.render(frames))))
+
+    def test_set_volume_zero_silences_drums(self, chat):
+        chat.handle("@drums set volume 0")
+        assert self._peak(chat.seq.tracks["drums"].patch) == 0.0
+
+    def test_track_volume_scales_output(self, chat):
+        patch = chat.seq.tracks["drums"].patch
+        patch["kick"]["click"] = 0.0  # the click is random noise; drop it to compare levels
+        full = self._peak(patch)
+        chat.handle("@drums set volume 0.5")
+        assert self._peak(patch) == pytest.approx(full / 2)
+
+    def test_reset_restores_default_kit(self, chat):
+        from audio.synths.drum import DEFAULT_808_KIT
+
+        chat.handle("@drums kit kick decay 0.9")
+        chat.handle("@drums set volume 0.2")
+        chat.handle("@drums reset")
+        assert chat.seq.tracks["drums"].patch == {**DEFAULT_808_KIT, "volume": 1.0}
+
+    def test_reset_never_exposes_a_patch_without_the_kit(self, chat):
+        """The playback thread can snapshot track.patch at any point during a reset."""
+        track = chat.seq.tracks["drums"]
+        published: list[dict] = []
+
+        class RecordingTrack(type(track)):
+            def __setattr__(self, name, value):
+                if name == "patch":
+                    published.append(dict(value))
+                super().__setattr__(name, value)
+
+        track.__class__ = RecordingTrack
+        chat.handle("@drums reset")
+        assert published
+        assert all("kick" in patch for patch in published)
+
+    def test_edits_after_reset_do_not_change_default_kit(self, chat):
+        from audio.synths.drum import DEFAULT_808_KIT
+
+        chat.handle("@drums reset")
+        chat.handle("@drums kit kick decay 0.9")
+        assert DEFAULT_808_KIT["kick"]["decay"] == pytest.approx(0.4)
+
+    def test_attack_fades_sound_in(self, chat):
+        patch = chat.seq.tracks["drums"].patch
+        fast = self._peak(patch, frames=480)
+        chat.handle("@drums kit kick attack 0.1")  # 4800 samples at 48 kHz
+        assert self._peak(patch, frames=480) < fast * 0.2
+
+    def test_attack_ramp_continues_across_blocks(self, chat):
+        """The fade-in must not restart at each audio block."""
+        from audio.synths.drum import DrumVoice
+
+        patch = chat.seq.tracks["drums"].patch
+        patch["kick"]["click"] = 0.0
+        patch["kick"]["attack"] = 0.02
+        whole = DrumVoice(note=36, velocity=100, patch=patch).render(1024)
+        voice = DrumVoice(note=36, velocity=100, patch=patch)
+        blocks = np.concatenate([voice.render(256) for _ in range(4)])
+        assert np.allclose(whole, blocks)
+
+    def test_zero_attack_starts_at_full_level(self, chat):
+        patch = chat.seq.tracks["drums"].patch
+        patch["cowbell"]["attack"] = 0.0
+        from audio.synths.drum import DrumVoice
+
+        voice = DrumVoice(note=56, velocity=127, patch=patch)
+        assert np.max(np.abs(voice.render(1))) > 0.1
+
+
 # ── Registration ───────────────────────────────────────────────────────────
 
 
@@ -656,6 +1042,54 @@ class TestKitCommands:
         text = "\n".join(output)
         assert "0.6" in text
         chat.handle("exit")
+
+
+class TestKitValidation:
+    @pytest.mark.parametrize(
+        ("sound", "param", "bad_value"),
+        [
+            ("kick", "volume", "bad"),
+            ("kick", "volume", "nan"),
+            ("clap", "hp_freq", "0"),
+            ("snare", "noise_cutoff", "0"),
+            ("hihat", "resonance", "-0.05"),
+        ],
+    )
+    def test_invalid_value_keeps_previous(self, chat, sound, param, bad_value):
+        before = chat.seq.tracks["drums"].patch[sound][param]
+        _, output = chat.handle(f"@drums kit {sound} {param} {bad_value}")
+        assert f"Error setting '{param}'" in "\n".join(output)
+        assert chat.seq.tracks["drums"].patch[sound][param] == before
+
+    def test_unknown_param_is_rejected(self, chat):
+        _, output = chat.handle("@drums kit kick decya 0.5")
+        assert "Unknown param 'decya'" in "\n".join(output)
+        assert "decya" not in chat.seq.tracks["drums"].patch["kick"]
+
+    def test_unmatched_trailing_param_is_an_error(self, chat):
+        before = copy.deepcopy(chat.seq.tracks["drums"].patch["kick"])
+        _, output = chat.handle("@drums kit kick decay 0.5 pan")
+        assert "Usage" in "\n".join(output)
+        assert chat.seq.tracks["drums"].patch["kick"] == before
+
+    def test_default_kit_is_valid(self):
+        from audio.synths.drum import DEFAULT_808_KIT, KIT_PARAMS
+
+        for slot in DEFAULT_808_KIT.values():
+            for name, value in slot.items():
+                assert KIT_PARAMS[name].validate(str(value)) == value
+
+    @pytest.mark.parametrize("limit", ["min", "max"])
+    def test_every_engine_renders_at_param_limits(self, limit):
+        """The declared ranges exist so that no accepted value can break the audio thread."""
+        from audio.synths.drum import KIT_PARAMS, DrumVoice
+        from audio.synths.drum.engines import ENGINE_REGISTRY
+
+        numeric = {n: p for n, p in KIT_PARAMS.items() if n not in ("engine", "file")}
+        slot = {name: getattr(param, limit) for name, param in numeric.items()}
+        for engine in ENGINE_REGISTRY:
+            kit = {"kick": {**slot, "engine": engine}}
+            assert np.all(np.isfinite(DrumVoice(36, 127, kit).render(1024))), engine
 
 
 # ── Instrument Assignment ──────────────────────────────────────────────────

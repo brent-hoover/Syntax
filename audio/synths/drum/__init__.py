@@ -22,9 +22,6 @@ from core.constants import DRUM_MAP
 
 logger = logging.getLogger(__name__)
 
-# Reverse map: MIDI note number → drum name
-_NOTE_TO_NAME: dict[int, str] = {v: k for k, v in DRUM_MAP.items()}
-
 
 def _slot(engine: str, **kwargs: float | str) -> dict:
     """Helper to build a kit slot dict with shared defaults."""
@@ -41,6 +38,46 @@ def _slot(engine: str, **kwargs: float | str) -> dict:
     }
     defaults.update(kwargs)
     return defaults
+
+
+# Every param a kit slot can hold. Shared ranges come from the drum synth design spec;
+# engine ranges keep each engine's math finite (e.g. hp_freq 0 divides by zero).
+KIT_PARAMS: dict[str, Param] = {
+    # Shared by every engine
+    "engine": Param(default="pitch_sweep", choices=list(ENGINE_REGISTRY)),
+    "file": Param(default=""),
+    "pitch": Param(default=0.0, min=-24.0, max=24.0, unit="semitones"),
+    "volume": Param(default=1.0, min=0.0, max=1.0),
+    "pan": Param(default=0.0, min=-1.0, max=1.0),
+    "attack": Param(default=0.001, min=0.0, max=1.0, unit="s"),
+    "decay": Param(default=0.3, min=0.01, max=5.0, unit="s"),
+    "cutoff": Param(default=20000.0, min=20.0, max=20000.0, unit="Hz"),
+    "resonance": Param(default=0.0, min=0.0, max=0.99),
+    # PitchSweep (a negative range sweeps up)
+    "sweep_range": Param(default=105.0, min=-20000.0, max=20000.0, unit="Hz"),
+    "sweep_time": Param(default=0.08, min=0.0, max=5.0, unit="s"),
+    "click": Param(default=0.5, min=0.0, max=1.0),
+    # ToneNoise
+    "noise_mix": Param(default=0.6, min=0.0, max=1.0),
+    "tone_freq": Param(default=180.0, min=20.0, max=20000.0, unit="Hz"),
+    "noise_cutoff": Param(default=5000.0, min=20.0, max=20000.0, unit="Hz"),
+    # Metallic
+    "num_oscs": Param(default=6.0, min=1.0, max=6.0),
+    "freq_base": Param(default=400.0, min=20.0, max=20000.0, unit="Hz"),
+    "freq_spread": Param(default=1.5, min=0.1, max=10.0),
+    "bp_freq": Param(default=10000.0, min=20.0, max=20000.0, unit="Hz"),
+    "bp_q": Param(default=1.0, min=0.1, max=20.0),
+    # NoiseBurst
+    "bursts": Param(default=3.0, min=1.0, max=16.0),
+    "burst_gap": Param(default=0.02, min=0.0, max=1.0, unit="s"),
+    "hp_freq": Param(default=1000.0, min=20.0, max=20000.0, unit="Hz"),
+    # DualOsc
+    "freq1": Param(default=560.0, min=20.0, max=20000.0, unit="Hz"),
+    "freq2": Param(default=845.0, min=20.0, max=20000.0, unit="Hz"),
+    "mix": Param(default=0.5, min=0.0, max=1.0),
+    # Ping
+    "click_mix": Param(default=0.3, min=0.0, max=1.0),
+}
 
 
 DEFAULT_808_KIT: dict[str, dict] = {
@@ -107,6 +144,21 @@ DEFAULT_808_KIT: dict[str, dict] = {
 }
 
 
+def find_kit_sound(note: int, kit: dict[str, Any]) -> str | None:
+    """Return the name of the kit sound that `note` plays, or None.
+
+    Reads DRUM_MAP on every call because 'drummap' and session load edit it in place.
+    When several kit sounds share a note, the last one in DRUM_MAP wins.
+    """
+    kit_sound = None
+    # Copied because this runs on the audio thread: a command that adds a name
+    # while we iterate the live dict would raise RuntimeError.
+    for drum_name, drum_note in DRUM_MAP.copy().items():
+        if drum_note == note and isinstance(kit.get(drum_name), dict):
+            kit_sound = drum_name
+    return kit_sound
+
+
 class DrumVoice(Voice):
     """Drum kit voice — one instance per note-on.
 
@@ -124,14 +176,14 @@ class DrumVoice(Voice):
 
     def __init__(self, note: int, velocity: int, patch: dict | None = None) -> None:
         # The patch is the whole kit: drum names map to slot dicts, and track-level
-        # params (PARAMS keys, "_master_volume") sit beside them. Any: mixed values.
+        # params (PARAMS keys) sit beside them. Any: mixed values.
         self._kit: dict[str, Any] = patch or {}
         track_params = {k: self._kit[k] for k in self.PARAMS if k in self._kit}
         super().__init__(note, velocity, track_params)
 
         # Look up which drum sound this note maps to
-        drum_name = _NOTE_TO_NAME.get(note)
-        if drum_name is None or drum_name not in self._kit:
+        drum_name = find_kit_sound(note, self._kit)
+        if drum_name is None:
             logger.debug("DrumVoice: no kit slot for MIDI note %d", note)
             self.active = False
             self._engine: DrumEngine | None = None
@@ -157,7 +209,10 @@ class DrumVoice(Voice):
         self._slot_pan = float(slot.get("pan", 0.0))
 
         # Master volume from track-level
-        self._master_volume = float(self._kit.get("_master_volume", 1.0))
+        self._master_volume = float(self.p("volume"))
+
+        # Fade-in length; engines shape only the decay
+        self._attack_samples = int(float(slot.get("attack", 0.001)) * self.SAMPLE_RATE)
 
         # Biquad LP filter state
         self._cutoff = float(slot.get("cutoff", 20000.0))
@@ -212,6 +267,10 @@ class DrumVoice(Voice):
 
         for i in range(frames):
             sample = raw[i]
+
+            if self._sample_idx < self._attack_samples:
+                sample *= self._sample_idx / self._attack_samples
+            self._sample_idx += 1
 
             # Biquad LP filter
             if not self._filter_bypass:
