@@ -6,7 +6,9 @@ import logging
 import random
 import re
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 import mido
@@ -62,6 +64,7 @@ MAX_TEMPO = 999
 # 256 bars of 4/4: far above real use, low enough that filling a pattern stays quick.
 MAX_PATTERN_STEPS = 4096
 MAX_BAR = 9999
+TAP_SECONDS = 0.3
 
 
 @dataclass
@@ -172,7 +175,7 @@ _COMMAND_DETAILS: dict[str, str] = {
     "save": "Save session.\nUsage: save [filename]",
     "load": "Load session.\nUsage: load <filename>",
     "history": "Command history.\nUsage: history <view|delete|copy|paste> [args]",
-    "tap": "Play a single note.\nUsage: tap <note> [velocity] [channel]",
+    "tap": "Play a single note.\nUsage: tap <note> [velocity] [track|channel]",
     "octave": "Set note naming convention.\nUsage: octave <element|yamaha|ableton>",
     "drummap": "Edit drum name mappings.\nUsage: drummap <name> <note> | reset",
     "new": "Create pattern.\nUsage: new <name> [steps] [channel]",
@@ -1270,50 +1273,32 @@ class CommandInterface:
         "tap",
         "midi",
         "play a single note",
-        usage="tap <note> [vel] [track]",
-        hint_args=["<note>", "[vel=100]", "[track]"],
+        usage="tap <note> [vel] [track|ch]",
+        hint_args=["<note>", "[vel=100]", "[track|ch]"],
     )
     def cmd_tap(self, args: str) -> None:
         parts = args.split()
         if not parts:
-            self._emit("Usage: tap <note> [velocity] [track]")
+            self._emit("Usage: tap <note> [velocity] [track|channel]")
             return
         note = self._parse_notes(parts[0])[0]
         vel = self._parse_velocity(parts[1]) if len(parts) > 1 else 100
 
-        # Resolve target track: explicit arg > synth mode > rack focus > auto-detect
-        track = None
-        if len(parts) > 2:
-            track = self.seq.tracks.get(parts[2])
-        elif self._synth_context:
-            track = self.seq.tracks.get(self._synth_context[0])
-        elif self._rack_track:
-            track = self.seq.tracks.get(self._rack_track)
+        target = parts[2] if len(parts) > 2 else None
+        track = self._default_tap_track(note) if target is None else self.seq.tracks.get(target)
+        if track:
+            ch, target_label = track.patch.get("channel", 0), f" → {track.name}"
+        elif target is None:
+            ch, target_label = 0, ""
+        elif target.isdigit():
+            ch = self._parse_channel(target)
+            target_label = f" → channel {ch}"
         else:
-            # Auto-detect: find an audio track that can play this note
-            for t in self.seq.tracks.values():
-                if not t.sends_audio or not t.instrument:
-                    continue
-                if t.instrument == "drum" and isinstance(t.patch, dict):
-                    if find_kit_sound(note, t.patch) is not None:
-                        track = t
-                        break
-                elif t.sends_audio:
-                    track = t
+            self._emit(f"  Track '{target}' not found")
+            return
 
-        ch = track.patch.get("channel", 0) if track else 0
-        if track is None or track.sends_midi:
-            self.seq._send(mido.Message("note_on", note=note, channel=ch, velocity=vel))
-            threading.Timer(
-                0.3,
-                self.seq._send,
-                args=(mido.Message("note_off", note=note, channel=ch, velocity=0),),
-            ).start()
-
-        if track and track.sends_audio and self.seq.audio and track.instrument:
-            self.seq.audio.note_on(note, vel, track.name, patch=dict(track.patch))
-
-        self._emit(f"  ✓ {self._note_name(note)} v{vel}{' → ' + track.name if track else ''}")
+        self._play_briefly(note, vel, ch, track)
+        self._emit(f"  ✓ {self._note_name(note)} v{vel}{target_label}")
         self.seq._notify(
             {
                 "type": "midi_out",
@@ -1324,6 +1309,35 @@ class CommandInterface:
                 ],
             }
         )
+
+    def _default_tap_track(self, note: int) -> Track | None:
+        """Return the track being edited, else an audio track that can play `note`."""
+        if self._synth_context:
+            return self.seq.tracks.get(self._synth_context[0])
+        if self._rack_track:
+            return self.seq.tracks.get(self._rack_track)
+        track = None
+        for t in self.seq.tracks.values():
+            if not t.sends_audio or not t.instrument:
+                continue
+            if t.instrument != "drum":
+                track = t
+            elif find_kit_sound(note, t.patch) is not None:
+                return t
+        return track
+
+    def _play_briefly(self, note: int, velocity: int, channel: int, track: Track | None) -> None:
+        """Start a note and release it after TAP_SECONDS; without a track it is MIDI only."""
+        releases: list[Callable[[], None]] = []
+        if track is None or track.sends_midi:
+            self.seq._send(mido.Message("note_on", note=note, channel=channel, velocity=velocity))
+            note_off = mido.Message("note_off", note=note, channel=channel, velocity=0)
+            releases.append(partial(self.seq._send, note_off))
+        if track and track.sends_audio and self.seq.audio and track.instrument:
+            self.seq.audio.note_on(note, velocity, track.name, patch=dict(track.patch))
+            releases.append(partial(self.seq.audio.note_off, note, track.name))
+        for release in releases:
+            threading.Timer(TAP_SECONDS, release).start()
 
     @command(
         "octave",

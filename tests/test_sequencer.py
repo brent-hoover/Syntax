@@ -892,6 +892,32 @@ class TestMIDI:
         assert any("C" in line for line in out)
         assert not any("Error" in line for line in out)
 
+    def test_tap_on_a_channel(self, chat):
+        out = run(chat, "tap 60 100 9")
+        assert out[0].endswith("v100 → channel 9")
+        [note_on] = chat.seq.port.sent_of_type("note_on")
+        assert (note_on.note, note_on.velocity, note_on.channel) == (60, 100, 9)
+
+    def test_tap_on_a_track_whose_name_is_a_number(self, chat):
+        run(chat, "mktrack 9")
+        assert run(chat, "tap 60 100 9")[0].endswith("v100 → 9")
+
+    @pytest.mark.parametrize(
+        ("target", "error"),
+        [
+            ("nope", "  Track 'nope' not found"),
+            ("16", "  Error: channel must be a whole number from 0 to 15, got '16'"),
+        ],
+    )
+    def test_tap_on_an_unknown_target_plays_nothing(self, chat, target, error):
+        assert run(chat, f"tap 60 100 {target}") == [error]
+        assert chat.seq.port.sent == []
+
+    def test_tap_without_a_target_uses_channel_0(self, chat):
+        run(chat, "tap 60")
+        [note_on] = chat.seq.port.sent_of_type("note_on")
+        assert note_on.channel == 0
+
     def test_cc_send(self, chat):
         out = run(chat, "cc 0 74 64")
         assert any("CC" in line for line in out)

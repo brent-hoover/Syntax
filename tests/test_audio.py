@@ -909,6 +909,22 @@ class TestNotePatchSnapshot:
         sequencer.handle("@drums kit kick volume 0.1")
         assert self._kick_volume(engine) == 0.8
 
+    def test_tapped_note_ends(self, sequencer, engine):
+        """Without a note-off the sine voice sustains forever."""
+        sequencer.handle("mktrack lead audio")
+        sequencer.handle("instrument lead sine")
+        sequencer.handle("@lead set release 0.01")
+        sequencer.handle("tap 60 100 lead")
+        render_pending_notes(engine)
+        assert len(engine._voices) == 1
+
+        output = np.zeros((512, 2), dtype=np.float32)
+        deadline = time.monotonic() + 3.0
+        while engine._voices and time.monotonic() < deadline:
+            engine._callback(output, 512, None, None)
+            time.sleep(0.005)
+        assert engine._voices == []
+
     def test_kit_edit_while_a_note_fires_does_not_raise(self, sequencer, engine):
         """An error here would end the playback thread."""
         slot = sequencer.seq.tracks["drums"].patch["kick"]

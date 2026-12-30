@@ -214,7 +214,7 @@ Clip properties for `clip` command: `vol`, `pan`, `start` (step), `end` (step), 
 
 | Command | Syntax | Description | Status |
 |---------|--------|-------------|--------|
-| `tap` | `tap <note> [vel=100] [ch=0]` | Play a single note immediately | ✅ |
+| `tap` | `tap <note> [vel=100] [track\|ch]` | Play a single note immediately | ✅ |
 | `cc` | `cc <channel> <cc#> <value>` | Send a CC message | ✅ |
 | `pc` | `pc <channel> <program>` | Send a program change | ✅ |
 | `panic` | `panic` | All notes off on all channels | ✅ |
