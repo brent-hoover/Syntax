@@ -67,6 +67,27 @@ class Biquad:
         return np.array(filtered)
 
 
+class OnePoleHighpass:
+    """First-order filter that removes what stays below the cutoff."""
+
+    def __init__(self, cutoff: float, sample_rate: int) -> None:
+        rc = 1.0 / (2.0 * math.pi * cutoff)
+        self._smoothing = rc / (rc + 1.0 / sample_rate)
+        self._previous_input = 0.0
+        self._state = 0.0
+
+    def process(self, samples: np.ndarray) -> np.ndarray:
+        """Filter a block and return it as float64."""
+        state, previous, smoothing = self._state, self._previous_input, self._smoothing
+        filtered = []
+        for sample in samples.tolist():
+            state = smoothing * (state + sample - previous)
+            previous = sample
+            filtered.append(state)
+        self._state, self._previous_input = state, previous
+        return np.array(filtered)
+
+
 class OnePoleLowpass:
     """First-order filter that moves a fixed fraction of the way to each new sample."""
 
