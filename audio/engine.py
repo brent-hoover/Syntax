@@ -32,6 +32,7 @@ class NoteEvent:
     velocity: int  # 0 = note-off
     track_name: str
     patch: dict | None = None  # snapshot of track patch at fire time
+    voice_class: type[Voice] | None = None  # the track's voice at fire time; None = unregistered
 
 
 class _TrackVoiceBuilder:
@@ -51,9 +52,12 @@ class _TrackVoiceBuilder:
         self._note_events.put(event)
 
     def cancel(self) -> None:
-        """Drop events not yet started, and wait for the one in progress."""
+        """Drop events not yet started. The one in progress still completes."""
         self._is_cancelled = True
         self._note_events.put(None)
+
+    def join(self) -> None:
+        """Wait for a cancelled builder to complete the event in progress."""
         self._thread.join()
 
     def _run(self) -> None:
@@ -104,10 +108,11 @@ class AudioEngine:
 
     def note_on(self, note: int, velocity: int, track_name: str, patch: dict | None = None) -> None:
         """Push a note-on event with the current patch snapshot."""
-        if velocity > 0:
-            self._enqueue(
-                NoteEvent(note=note, velocity=velocity, track_name=track_name, patch=patch)
-            )
+        if velocity <= 0:
+            return
+        with self._lock:
+            voice_class = self._voice_factories.get(track_name)
+        self._enqueue(NoteEvent(note, velocity, track_name, patch, voice_class))
 
     def note_off(self, note: int, track_name: str) -> None:
         """Push a note-off event. Velocity 0 signals release."""
@@ -134,17 +139,15 @@ class AudioEngine:
 
     def _build_voice(self, event: NoteEvent) -> Voice | None:
         """Construct the voice for a note-on, or None if the track cannot play it."""
-        with self._lock:
-            factory = self._voice_factories.get(event.track_name)
-        if factory is None:
+        if event.voice_class is None:
             return None
         try:
-            voice = factory(event.note, event.velocity, event.patch)
+            voice = event.voice_class(event.note, event.velocity, event.patch)
         except Exception:
             # Patches hold user-typed values; one bad note must not end the builder thread
             logger.error(
                 "Could not build %s for note %d on track '%s'",
-                factory.__name__,
+                event.voice_class.__name__,
                 event.note,
                 event.track_name,
                 exc_info=True,
@@ -239,7 +242,10 @@ class AudioEngine:
             self._stream = None
             builders = list(self._voice_builders.values())
             self._voice_builders.clear()
-        # Outside the lock: a build in progress needs it to look up its factory
+        # Cancel all before joining any, or a slow build lets the others keep going.
+        # Join outside the lock, which note_on needs, because a build can be slow.
         for builder in builders:
             builder.cancel()
+        for builder in builders:
+            builder.join()
         self._ready_events = queue.SimpleQueue()

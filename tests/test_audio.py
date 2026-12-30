@@ -403,6 +403,59 @@ class TestVoiceBuilder:
         stopping.join(timeout=2.0)
         assert built_notes == [60]
 
+    def test_stop_cancels_every_track_before_waiting_on_any(self, engine):
+        """A slow load on the first track must not let the second start another build."""
+        both_builds_started = threading.Barrier(3)
+        may_finish = {"first": threading.Event(), "second": threading.Event()}
+        built = []
+
+        def blocking_voice(track_name: str) -> type[SineVoice]:
+            class BlockingVoice(SineVoice):
+                def __init__(self, note, *args) -> None:
+                    built.append((track_name, note))
+                    if note == 60:
+                        both_builds_started.wait(timeout=2.0)
+                        may_finish[track_name].wait(timeout=2.0)
+                    super().__init__(note, *args)
+
+            return BlockingVoice
+
+        for track_name in may_finish:
+            engine.register(track_name, blocking_voice(track_name))
+            engine.note_on(60, 100, track_name)
+            engine.note_on(62, 100, track_name)
+        both_builds_started.wait(timeout=2.0)
+        second_builder_thread = engine._voice_builders["second"]._thread
+        stopping = threading.Thread(target=engine.stop)
+        stopping.start()
+        # Let stop() reach its wait on the first track's build
+        stopping.join(timeout=0.05)
+        may_finish["second"].set()
+        second_builder_thread.join(timeout=0.2)
+        may_finish["first"].set()
+        stopping.join(timeout=2.0)
+        assert sorted(built) == [("first", 60), ("second", 60)]
+
+    def test_queued_note_keeps_the_instrument_it_was_played_with(self, engine):
+        """Changing a track's instrument must not pair the new voice with the old patch."""
+        build_started = threading.Event()
+        may_finish_building = threading.Event()
+
+        class SlowVoice(SineVoice):
+            def __init__(self, *args) -> None:
+                build_started.set()
+                may_finish_building.wait(timeout=2.0)
+                super().__init__(*args)
+
+        engine.register("test", SlowVoice)
+        engine.note_on(60, 100, "test")
+        engine.note_on(62, 100, "test")
+        assert build_started.wait(timeout=2.0)
+        engine.register("test", SubtractiveVoice)
+        may_finish_building.set()
+        self._render_until(engine, lambda: len(engine._voices) == 2)
+        assert [type(voice) for voice in engine._voices] == [SlowVoice, SlowVoice]
+
     def test_silent_voice_does_not_steal_from_a_full_pool(self, engine):
         engine.register("test", SineVoice)
         for note in range(MAX_VOICES):
