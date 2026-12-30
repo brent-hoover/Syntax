@@ -13,6 +13,7 @@ import mido
 
 from audio.registry import VOICE_REGISTRY, get_voice
 from audio.synths.drum import DEFAULT_808_KIT, find_kit_sound
+from core.arguments import InvalidArgumentError, parse_decimal, parse_whole_number
 from core.arrangement import Clip
 from core.constants import (
     _GM_DRUM_DEFAULTS,
@@ -46,6 +47,13 @@ from core.tracks import VALID_OUTPUTS, Track
 logger = logging.getLogger(__name__)
 
 MAX_MIDI_NOTE = 127
+MAX_MIDI_DATA = 127  # velocities, controllers, CC values and programs are 7-bit
+MAX_MIDI_CHANNEL = 15
+# Zero stops the clock and very large tempos make it spin without sleeping.
+MIN_TEMPO = 1
+MAX_TEMPO = 999
+# 256 bars of 4/4: far above real use, low enough that filling a pattern stays quick.
+MAX_PATTERN_STEPS = 4096
 
 
 @dataclass
@@ -344,10 +352,29 @@ class CommandInterface:
         return midi_to_note_name(midi_num, self.seq.octave_offset)
 
     def _parse_notes(self, text: str) -> list[int]:
+        """Return at least one note, raising InvalidArgumentError if `text` has none."""
         notes = parse_note_list(text, self.seq.octave_offset)
+        if not notes:
+            raise InvalidArgumentError(f"no notes in {text!r}")
         if self.seq.snap_enabled and self.seq.key_root and self.seq.key_scale:
             notes = [snap_to_scale(n, self.seq.key_root, self.seq.key_scale) for n in notes]
         return notes
+
+    @staticmethod
+    def _parse_velocity(text: str) -> int:
+        return parse_whole_number(text, "velocity", 0, MAX_MIDI_DATA)
+
+    @staticmethod
+    def _parse_channel(text: str) -> int:
+        return parse_whole_number(text, "channel", 0, MAX_MIDI_CHANNEL)
+
+    @staticmethod
+    def _parse_controller(text: str) -> int:
+        return parse_whole_number(text, "controller", 0, MAX_MIDI_DATA)
+
+    @staticmethod
+    def _parse_cc_value(text: str) -> int:
+        return parse_whole_number(text, "CC value", 0, MAX_MIDI_DATA)
 
     def parse_steps(self, text: str, max_steps: int) -> list[int]:
         steps = []
@@ -397,7 +424,7 @@ class CommandInterface:
     @command("bpm", "transport", "set tempo", usage="bpm <N>", hint_args=["<tempo>"])
     def cmd_bpm(self, args: str) -> None:
         self._require_args(args, 1)
-        self.seq.bpm = float(args)
+        self.seq.bpm = parse_decimal(args, "tempo", MIN_TEMPO, MAX_TEMPO)
         self._emit(f"  BPM → {self.seq.bpm}")
 
     # ── Patterns ──────────────────────────────────────────────────────────
@@ -413,8 +440,10 @@ class CommandInterface:
         self._require_args(args, 1)
         parts = args.split()
         name = parts[0]
-        steps = int(parts[1]) if len(parts) > 1 else 16
-        ch = int(parts[2]) if len(parts) > 2 else 0
+        steps = (
+            parse_whole_number(parts[1], "steps", 1, MAX_PATTERN_STEPS) if len(parts) > 1 else 16
+        )
+        ch = self._parse_channel(parts[2]) if len(parts) > 2 else 0
         self.seq.patterns[name] = Pattern(name, steps, ch)
         self._emit(f"  ✓ Created pattern '{name}' ({steps} steps, channel {ch})")
         self._select_pattern(name)
@@ -569,8 +598,8 @@ class CommandInterface:
             self._emit("Usage: put <pattern> <steps> <notes> [velocity] [gate]")
             return
         pat_name, step_str, note_str = parts[0], parts[1], parts[2]
-        vel = int(parts[3]) if len(parts) > 3 else 100
-        gate = int(parts[4]) if len(parts) > 4 else 1
+        vel = self._parse_velocity(parts[3]) if len(parts) > 3 else 100
+        gate = parse_whole_number(parts[4], "gate", 0, MAX_PATTERN_STEPS) if len(parts) > 4 else 1
         if pat_name not in self.seq.patterns:
             self._emit(f"  Pattern '{pat_name}' not found. Create it with: new {pat_name}")
             return
@@ -601,7 +630,7 @@ class CommandInterface:
         pat = self.seq.patterns[pat_name]
         steps = self.parse_steps(step_str, pat.steps)
         note = self._parse_notes(note_str)[0]
-        new_vel = int(vel_str)
+        new_vel = self._parse_velocity(vel_str)
         count = 0
         for s in steps:
             pat.data[s] = [(n, new_vel if n == note else v, g) for n, v, g in pat.data.get(s, [])]
@@ -630,11 +659,11 @@ class CommandInterface:
             return
         pat = self.seq.patterns[pat_name]
         if val_str.endswith("%"):
-            factor = 1.0 + float(val_str[:-1]) / 100.0
+            factor = 1.0 + parse_decimal(val_str[:-1], "volume change") / 100.0
             delta = 0
         else:
             factor = 1.0
-            delta = int(val_str)
+            delta = parse_whole_number(val_str, "volume change")
         count = 0
         for step in pat.data:
             pat.data[step] = [
@@ -753,7 +782,7 @@ class CommandInterface:
             return
         pat = self.seq.patterns[pat_name]
         filter_note = self._parse_notes(parts[1])[0] if len(parts) == 3 else None
-        semitones = int(parts[2] if len(parts) == 3 else parts[1])
+        semitones = parse_whole_number(parts[2] if len(parts) == 3 else parts[1], "semitones")
         count = 0
         for step in pat.data:
             new_entries = []
@@ -809,9 +838,9 @@ class CommandInterface:
         if len(parts) < 2:
             self._emit("Usage: euclid <pattern> <hits> [notes|scale] [velocity]")
             return
-        pat_name, hits = parts[0], int(parts[1])
+        pat_name, hits = parts[0], parse_whole_number(parts[1], "hits", minimum=0)
         note_str = parts[2] if len(parts) > 2 else "C3"
-        vel = int(parts[3]) if len(parts) > 3 else 100
+        vel = self._parse_velocity(parts[3]) if len(parts) > 3 else 100
         if pat_name not in self.seq.patterns:
             self._emit(f"  Pattern '{pat_name}' not found.")
             return
@@ -956,7 +985,7 @@ class CommandInterface:
             return
         pat = self.seq.patterns[pat_name]
         step_list = self.parse_steps(step_str, pat.steps)
-        degrees = [int(d) for d in degree_str.split(",")]
+        degrees = [parse_whole_number(d, "degree", minimum=1) for d in degree_str.split(",")]
         notes = degree_to_midi(degrees, self.seq.key_root, self.seq.key_scale)
         for i, s in enumerate(step_list):
             n = notes[i % len(notes)]
@@ -1119,7 +1148,7 @@ class CommandInterface:
         if not cc_match:
             self._emit(f"  Expected cc<N>, got '{parts[1]}'")
             return
-        cc_num = int(cc_match.group(1))
+        cc_num = self._parse_controller(cc_match.group(1))
         if len(parts) < 3:
             self._emit("  Expected: step:value pairs, 'interp <mode>', or 'clear'")
             return
@@ -1141,7 +1170,7 @@ class CommandInterface:
             if not m:
                 self._emit(f"  Invalid keyframe '{token}', expected step:value")
                 return
-            keyframes[int(m.group(1)) % pat.steps] = int(m.group(2))
+            keyframes[int(m.group(1)) % pat.steps] = self._parse_cc_value(m.group(2))
         pat.cc_auto.setdefault(cc_num, {}).update(keyframes)
         pat.cc_interp.setdefault(cc_num, "linear")
         kf_str = " ".join(f"{s}:{v}" for s, v in sorted(pat.cc_auto[cc_num].items()))
@@ -1159,7 +1188,9 @@ class CommandInterface:
     def cmd_cc(self, args: str) -> None:
         self._require_args(args, 3)
         parts = args.split()
-        ch, cc, val = int(parts[0]), int(parts[1]), int(parts[2])
+        ch = self._parse_channel(parts[0])
+        cc = self._parse_controller(parts[1])
+        val = self._parse_cc_value(parts[2])
         self.seq._send(mido.Message("control_change", channel=ch, control=cc, value=val))
         self._emit(f"  ✓ CC {cc}={val} on ch {ch}")
 
@@ -1173,7 +1204,8 @@ class CommandInterface:
     def cmd_pc(self, args: str) -> None:
         self._require_args(args, 2)
         parts = args.split()
-        ch, prog = int(parts[0]), int(parts[1])
+        ch = self._parse_channel(parts[0])
+        prog = parse_whole_number(parts[1], "program", 0, MAX_MIDI_DATA)
         self.seq._send(mido.Message("program_change", channel=ch, program=prog))
         self._emit(f"  ✓ Program {prog} on ch {ch}")
 
@@ -1202,7 +1234,7 @@ class CommandInterface:
             self._emit("Usage: tap <note> [velocity] [track]")
             return
         note = self._parse_notes(parts[0])[0]
-        vel = int(parts[1]) if len(parts) > 1 else 100
+        vel = self._parse_velocity(parts[1]) if len(parts) > 1 else 100
 
         # Resolve target track: explicit arg > synth mode > rack focus > auto-detect
         track = None
@@ -2036,13 +2068,13 @@ class CommandInterface:
             self._emit(f"  No clip at {track} bar {bar}")
             return
         if prop == "vol":
-            clip.volume = max(0.0, min(2.0, float(value)))
+            clip.volume = max(0.0, min(2.0, parse_decimal(value, "vol")))
         elif prop == "pan":
-            clip.pan = max(-1.0, min(1.0, float(value)))
+            clip.pan = max(-1.0, min(1.0, parse_decimal(value, "pan")))
         elif prop == "start":
-            clip.start = max(0, int(value))
+            clip.start = max(0, parse_whole_number(value, "start"))
         elif prop == "end":
-            clip.end = max(0, int(value))
+            clip.end = max(0, parse_whole_number(value, "end"))
         elif prop == "sig":
             clip.time_sig = value
         else:
@@ -2414,6 +2446,8 @@ class CommandInterface:
             self._notify_state()
         except MissingArgumentsError:
             self._emit(f"Usage: {self._commands[cmd].usage}")
+        except InvalidArgumentError as e:
+            self._emit(f"  Error: {e}")
         except Exception as e:
             logger.error("Command error: %s %s", cmd, args, exc_info=True)
             self._emit(f"  Error: {e}")

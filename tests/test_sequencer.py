@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -1220,3 +1221,96 @@ class TestMissingArguments:
         assert run(chat, "undo") == ["  Nothing to undo"]
         run(chat, "redo")
         assert chat.seq.bpm == 140
+
+
+# ── Invalid values ───────────────────────────────────────────────────────
+
+
+class TestInvalidValues:
+    @pytest.fixture()
+    def beat_chat(self, chat):
+        run(chat, "new beat 16 9")
+        run(chat, "put beat 0 kick")
+        run(chat, "key C major")
+        return chat
+
+    @pytest.mark.parametrize(
+        ("line", "error"),
+        [
+            ("bpm 0", "tempo must be a number from 1 to 999, got '0'"),
+            ("bpm -5", "tempo must be a number from 1 to 999, got '-5'"),
+            ("bpm nan", "tempo must be a number from 1 to 999, got 'nan'"),
+            ("bpm inf", "tempo must be a number from 1 to 999, got 'inf'"),
+            ("bpm x", "tempo must be a number from 1 to 999, got 'x'"),
+            ("new p 0", "steps must be a whole number from 1 to 4096, got '0'"),
+            ("new p x", "steps must be a whole number from 1 to 4096, got 'x'"),
+            ("new p 16 16", "channel must be a whole number from 0 to 15, got '16'"),
+            ("put beat 0 kick 128", "velocity must be a whole number from 0 to 127, got '128'"),
+            ("put beat 0 kick 100 x", "gate must be a whole number from 0 to 4096, got 'x'"),
+            ("vel beat 0 kick 200", "velocity must be a whole number from 0 to 127, got '200'"),
+            ("volume beat x", "volume change must be a whole number, got 'x'"),
+            ("volume beat nan%", "volume change must be a number, got 'nan'"),
+            ("transpose beat x", "semitones must be a whole number, got 'x'"),
+            ("euclid beat x", "hits must be a whole number of at least 0, got 'x'"),
+            ("euclid beat -1", "hits must be a whole number of at least 0, got '-1'"),
+            ("euclid beat 4 kick 128", "velocity must be a whole number from 0 to 127, got '128'"),
+            ("degree beat 0 x", "degree must be a whole number of at least 1, got 'x'"),
+            ("auto beat cc128 0:1", "controller must be a whole number from 0 to 127, got '128'"),
+            ("auto beat cc1 0:128", "CC value must be a whole number from 0 to 127, got '128'"),
+            ("cc x 1 1", "channel must be a whole number from 0 to 15, got 'x'"),
+            ("cc 0 128 1", "controller must be a whole number from 0 to 127, got '128'"),
+            ("cc 0 1 128", "CC value must be a whole number from 0 to 127, got '128'"),
+            ("pc 16 1", "channel must be a whole number from 0 to 15, got '16'"),
+            ("pc 0 x", "program must be a whole number from 0 to 127, got 'x'"),
+            ("tap 60 x", "velocity must be a whole number from 0 to 127, got 'x'"),
+        ],
+    )
+    def test_is_explained_and_changes_nothing(self, beat_chat, line, error):
+        state = beat_chat.seq.get_state()
+        assert run(beat_chat, line) == [f"  Error: {error}"]
+        assert beat_chat.seq.get_state() == state
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "mute beat ,",
+            "solo beat ,",
+            "put beat 0 ,",
+            "vel beat 0 , 90",
+            "remove beat 0 ,",
+            "clear beat 0 ,",
+            "replace beat , kick",
+            "replace beat kick ,",
+            "transpose beat , 2",
+            "swing beat 10 ,",
+            "arp beat , up",
+            "euclid beat 4 ,",
+            "tap ,",
+        ],
+    )
+    def test_empty_note_list_is_explained_and_changes_nothing(self, beat_chat, line):
+        state = beat_chat.seq.get_state()
+        assert run(beat_chat, line) == ["  Error: no notes in ','"]
+        assert beat_chat.seq.get_state() == state
+
+    @pytest.mark.parametrize("line", ["bpm 0", "new p 0", "auto beat cc1 0:300"])
+    def test_does_not_end_playback(self, beat_chat, line):
+        run(beat_chat, "bpm 999")
+        run(beat_chat, "play")
+        run(beat_chat, line)
+        steps_played = Event()
+        target_step = beat_chat.seq.current_step + 3
+
+        def note_playhead(event):
+            if event["type"] == "playhead" and event["step"] >= target_step:
+                steps_played.set()
+
+        beat_chat.seq.add_listener(note_playhead)
+        try:
+            assert steps_played.wait(timeout=2)
+        finally:
+            run(beat_chat, "stop")
+
+    @pytest.mark.parametrize("line", ["bpm 1", "bpm 999", "new p 1", "new p 4096 15"])
+    def test_limits_themselves_are_accepted(self, chat, line):
+        assert not any("Error" in text for text in run(chat, line))

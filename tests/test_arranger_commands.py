@@ -159,6 +159,15 @@ class TestClipCommand:
         run(chat, "clip perc 0 vol 5.0")
         assert chat.seq.arrangement.clips[0]["perc"].volume == pytest.approx(2.0)
 
+    @pytest.mark.parametrize(
+        ("prop", "expected"),
+        [("vol", "a number"), ("pan", "a number"), ("start", "a whole number")],
+    )
+    def test_clip_value_that_is_not_a_number(self, chat, prop, expected):
+        run(chat, "put perc 0 drums")
+        out = run(chat, f"clip perc 0 {prop} loud")
+        assert out == [f"  Error: {prop} must be {expected}, got 'loud'"]
+
 
 # ── loop ───────────────────────────────────────────────────────────────────
 
