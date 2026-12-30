@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 import anthropic
-from anthropic.types import MessageParam, ToolParam, ToolResultBlockParam
+from anthropic.types import MessageParam, ToolParam, ToolResultBlockParam, ToolUseBlock
 from pydantic import BaseModel
 
 from core.constants import DRUM_MAP, SCALE_INTERVALS
@@ -28,6 +28,14 @@ _AI_EXCLUDED_COMMANDS = {
     "redo",
     "history",
     "reset",
+    # These read or write files: a path chosen by the model could overwrite the user's
+    # files or send their contents to the API. `macro` is excluded whole because a macro
+    # can contain any of the others, and `octave` because it rewrites settings.json.
+    "save",
+    "load",
+    "run",
+    "macro",
+    "octave",
 }
 
 
@@ -63,6 +71,7 @@ class ChatInterface:
     def __init__(self, command_interface: CommandInterface) -> None:
         self.cmd = command_interface
         self._tools = ChatInterface._build_tool_definitions()
+        self._offered_tool_names = {tool["name"] for tool in self._tools}
 
     @staticmethod
     def _build_tool_definitions() -> list[ToolParam]:
@@ -137,6 +146,21 @@ class ChatInterface:
             )
         return "\n\n".join(parts)
 
+    @staticmethod
+    def _refuse_tool(block: ToolUseBlock, refusal_text: str) -> ToolResultBlockParam:
+        """Build the error result for a tool that was not offered.
+
+        The model can name any tool, and handle() on the command interface would run it,
+        so leaving a command out of the tool list is not enough to keep it from the AI.
+        """
+        logger.warning("Refused AI tool that was not offered: %s", block.name)
+        return {
+            "type": "tool_result",
+            "tool_use_id": block.id,
+            "content": refusal_text,
+            "is_error": True,
+        }
+
     def handle(self, req: AIRequest) -> dict:
         """Process a natural language request, execute sequencer commands, return results.
 
@@ -181,6 +205,11 @@ class ChatInterface:
                 if block.type == "text" and block.text.strip():
                     comments.append(block.text.strip())
                 elif block.type == "tool_use":
+                    if block.name not in self._offered_tool_names:
+                        refusal_text = f"  '{block.name}' is not available to the AI"
+                        all_output.append(refusal_text)
+                        tool_results.append(self._refuse_tool(block, refusal_text))
+                        continue
                     cmd_name = block.name.removeprefix("seq_")
                     args = block.input.get("args", "")
                     cmd_line = f"{cmd_name} {args}".strip() if args else cmd_name
