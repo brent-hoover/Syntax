@@ -115,6 +115,8 @@ function sequencer() {
                     this._rebuildClipsByTrack();
                 }
                 if (msg.song_mode !== undefined) this.song_mode = msg.song_mode;
+                // Only the first message of a connection carries the view
+                if (msg.view) this.applyView(msg.view);
                 // Clear stale selection if pattern was deleted
                 if (this.selectedPattern && !this.patterns[this.selectedPattern]) {
                     this.selectedPattern = null;
@@ -212,6 +214,13 @@ function sequencer() {
                     }
                 }
             }
+        },
+
+        applyView(view) {
+            this.activeView = view.mode;
+            this.selectedPattern = view.selected_pattern;
+            this.rackTrack = view.rack_track;
+            this.rackSound = view.rack_sound;
         },
 
         dismissExplain() {

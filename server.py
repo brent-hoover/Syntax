@@ -92,6 +92,7 @@ def _autoload():
 
 
 _autoload()
+chat.replace_missing_selection()
 
 
 def _shutdown():
@@ -110,7 +111,8 @@ async def broadcast(message: dict):
     global clients
     data = json.dumps(message)
     disconnected = set()
-    for ws in clients:
+    # A copy, because clients can connect or disconnect while a send is waiting
+    for ws in list(clients):
         try:
             await ws.send_text(data)
         except Exception:
@@ -146,8 +148,9 @@ async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
     clients.add(ws)
     logger.info("WebSocket client connected (%d total)", len(clients))
-    # Send full state on connect
-    await ws.send_text(json.dumps(chat.seq.get_state()))
+    # Send full state on connect. The view is part of the same message so that a
+    # select or view event broadcast at this moment cannot arrive between the two.
+    await ws.send_text(json.dumps({**chat.seq.get_state(), "view": chat.view_state()}))
     try:
         while True:
             data = await ws.receive_text()
@@ -286,6 +289,8 @@ async def load_session(req: dict):
     else:
         chat.seq.arrangement = Arrangement()
     chat.seq.song_mode = req.get("song_mode", False)
+    # Before the broadcast, so that a failed delivery cannot leave a deleted pattern selected
+    chat.replace_missing_selection()
     chat.seq.sync_audio()
     await broadcast(chat.seq.get_state())
     n_pat = len(chat.seq.patterns)
