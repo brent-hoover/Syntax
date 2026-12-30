@@ -73,6 +73,7 @@ async def crashing_app(scope, receive, send):
 async def self_terminating_app(scope, receive, send):
     """End the server on the first request, as an outside `kill` would."""
     if scope["type"] == "http":
+        print("terminated on request", flush=True)
         os.kill(os.getpid(), signal.SIGTERM)
 
 
@@ -108,7 +109,7 @@ def test_server_that_exits_after_startup_fails_with_its_output(tmp_path):
 
 def test_server_terminated_by_something_else_fails(tmp_path):
     with (
-        pytest.raises(RuntimeError, match="exited with code"),
+        pytest.raises(RuntimeError, match=r"exited with code (.|\n)*terminated on request"),
         run_server("tests.test_conftest:self_terminating_app", tmp_path / "server.log") as url,
     ):
         with contextlib.suppress(URLError, ConnectionError):
