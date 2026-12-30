@@ -314,6 +314,46 @@ def test_swung_note_from_a_stopped_run_does_not_play_in_the_next(
     sequencer.audio.note_on.assert_not_called()
 
 
+def test_run_that_outlives_its_stop_does_not_affect_the_next(
+    sequencer, midi_output, swung_note, swing_timer, monkeypatch
+):
+    """stop() gives up on a stuck playback thread, which may resume during a later run."""
+    swung_note.cc_auto = {74: {0: 10}}  # its event comes just before the step's notes
+    is_stuck = threading.Event()
+    may_resume = threading.Event()
+    playhead_threads = []
+
+    def block_on_the_swung_step(event):
+        if event["type"] == "playhead":
+            playhead_threads.append(threading.current_thread())
+        if event["type"] == "midi_out" and event["step"] == 1 and not is_stuck.is_set():
+            is_stuck.set()
+            may_resume.wait(PLAYBACK_TIMEOUT_SECONDS)
+
+    sequencer.add_listener(block_on_the_swung_step)
+    sequencer.play()
+    assert is_stuck.wait(PLAYBACK_TIMEOUT_SECONDS)
+    stuck_thread = sequencer._thread
+    wait_for_stuck_thread = stuck_thread.join
+    # Stands in for the join timing out, without the test waiting for it
+    monkeypatch.setattr(stuck_thread, "join", lambda timeout=None: None)
+    sequencer.stop()
+
+    # The next run plays a silent song, so any note comes from the stuck one
+    sequencer.arrangement.set_clip(10_000, "bass", Clip(pattern="silent"))
+    sequencer.song_mode = True
+    sequencer.play()
+    playhead_threads.clear()
+    may_resume.set()
+    wait_for_stuck_thread(PLAYBACK_TIMEOUT_SECONDS)
+    swing_timer.fire_pending()
+
+    assert not stuck_thread.is_alive()
+    assert midi_output.sent_of_type("note_on") == []
+    sequencer.audio.note_on.assert_not_called()
+    assert stuck_thread not in playhead_threads
+
+
 def test_note_being_sent_when_playback_stops_is_released(swing_timer):
     """The timer has fired and is inside the MIDI send when stop() clears the notes."""
     is_sending = threading.Event()
